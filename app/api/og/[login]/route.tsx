@@ -1,6 +1,12 @@
 import { ImageResponse } from "next/og";
 import { profileData } from "@/lib/data";
-import { tierForScore } from "@/lib/scoring/rubric";
+import { RUBRIC_VERSION, tierForScore, type Tier } from "@/lib/scoring/rubric";
+
+// ImageResponse has no page stylesheet from which to resolve CSS variables.
+const TIER_COLORS: Record<Tier, string> = {
+  S: "#b046ff", A: "#ff2e4c", B: "#ffd93d",
+  C: "#9eff4a", D: "#ffd93d", F: "#ff2e4c",
+};
 
 export const runtime = "nodejs";
 // Cache for 5 minutes per login.
@@ -71,7 +77,7 @@ export async function GET(
           }}
         >
           <span>Rate My GitHub</span>
-          <span>Rubric v1</span>
+          <span>Rubric v{RUBRIC_VERSION}</span>
         </div>
 
         <div
@@ -92,9 +98,9 @@ export async function GET(
               background: "#F5EEDC",
             }}
           />
-          <div style={{ display: "flex", flexDirection: "column" }}>
+          <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
             <span style={{ fontSize: 28, opacity: 0.7 }}>github.com/</span>
-            <span style={{ fontSize: 64, lineHeight: 1 }}>{data.login}</span>
+            <span style={{ fontSize: Math.min(64, Math.floor(760 / (data.login.length * 0.65))), lineHeight: 1 }}>{data.login}</span>
           </div>
         </div>
 
@@ -127,23 +133,30 @@ export async function GET(
               display: "flex",
               flexDirection: "column",
               alignItems: "flex-end",
+              width: 500,
+              flexShrink: 0,
               gap: 10,
             }}
           >
             <div
               style={{
+                display: "flex",
+                width: "100%",
+                boxSizing: "border-box",
+                justifyContent: "center",
+                textAlign: "center",
                 padding: "14px 28px",
-                background: tier.color,
+                background: TIER_COLORS[tier.tier],
                 color: "#1A1A1E",
-                fontSize: 42,
+                fontSize: 28,
                 border: "6px solid #1A1A1E",
                 letterSpacing: 2,
               }}
             >
-              {data.tier} · {tier.name.toUpperCase()}
+              {`${data.tier} · ${tier.name.toUpperCase()}`}
             </div>
             <span style={{ fontSize: 22, opacity: 0.7 }}>
-              Top {data.percentile.toFixed(1)}%
+              Rank #{data.rank.toLocaleString()}
             </span>
           </div>
         </div>
