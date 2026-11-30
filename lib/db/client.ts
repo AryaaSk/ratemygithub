@@ -1,6 +1,6 @@
 import "server-only";
 import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import { createResilientClient } from "./resilient-client";
 import * as schema from "./schema";
 
 const connectionString = process.env.DATABASE_URL;
@@ -16,9 +16,9 @@ export function db() {
       "DATABASE_URL not set — see Appendix A.1 of the plan for Supabase setup.",
     );
   }
-  const client = postgres(connectionString, {
-    prepare: false, // Supabase pooler + drizzle plays best without prepared statements
-    max: 1,
+  const client = createResilientClient(connectionString, () => {
+    console.error("[db] request deadline exceeded; replacing stalled pool");
+    _db = null;
   });
   _db = drizzle(client, { schema });
   return _db;

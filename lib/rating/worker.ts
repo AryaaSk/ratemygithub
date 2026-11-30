@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
+import { isTransientDatabaseError } from "@/lib/db/resilient-client";
 import { runAgent } from "@/lib/agent/run";
 import { upsertUser } from "@/lib/db/queries";
 import { fetchProfile } from "@/lib/github/profile";
@@ -144,7 +145,7 @@ async function runJob(job: { id: string; login: string; attempts: number }) {
         `[queue] ${job.login} waiting for ${error.resource} until ${error.retryAt.toISOString()}`,
       );
     } else if (
-      (error instanceof GitHubTransientError ||
+      (isTransientDatabaseError(error) || error instanceof GitHubTransientError ||
         (error instanceof Error &&
           ["TimeoutError", "AbortError", "TypeError"].includes(error.name))) &&
       job.attempts < 3
@@ -152,7 +153,7 @@ async function runJob(job: { id: string; login: string; attempts: number }) {
       await db().execute(
         sql`update jobs set status='queued',not_before=now()+interval '30 seconds',lease_until=null,error=null,github_usage=${JSON.stringify(usage)}::jsonb where id=${job.id} and status='running' and attempts=${job.attempts}`,
       );
-      console.warn(`[queue] ${job.login} will retry a temporary fetch failure`);
+      console.warn(`[queue] ${job.login} will retry a temporary upstream failure`);
     } else {
       const message =
         error instanceof Error ? error.message : "Unknown scoring error";

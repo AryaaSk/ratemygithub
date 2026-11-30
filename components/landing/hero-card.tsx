@@ -97,7 +97,7 @@ export function HeroCard() {
     } catch (err) {
       setPhase({
         kind: "error",
-        message: `Couldn't reach the server — ${(err as Error).message}`,
+        message: err instanceof Error ? err.message : "The rating service is unavailable. Please try again shortly.",
       });
     }
   }

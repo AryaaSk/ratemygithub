@@ -11,7 +11,6 @@ import { verifyTurnstile } from "@/lib/turnstile";
 import { resolveActiveReferralVisit } from "@/lib/referrals/server";
 import { REFERRAL_COOKIE_NAME } from "@/lib/referrals/shared";
 import { savedRating, enqueueRating, ratingStatus } from "@/lib/rating/store";
-import { dispatchRatingQueue } from "@/lib/rating/dispatch";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 const Body = z.object({
@@ -58,7 +57,10 @@ export async function POST(req: NextRequest) {
       refresh: input.refresh,
     });
     if (result.status === "done") return NextResponse.json(result);
-    after(() => dispatchRatingQueue(1));
+    after(async () => {
+      const { dispatchRatingQueue } = await import("@/lib/rating/dispatch");
+      await dispatchRatingQueue(1);
+    });
     const state = await ratingStatus(result.jobId);
     if (req.headers.get("x-rating-queue") !== "1")
       return NextResponse.json(

@@ -23,6 +23,7 @@ export function captureReferral(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ref: referralId, path: landingPath }),
     credentials: "same-origin",
+    signal: AbortSignal.timeout(3000),
   })
     .then((response) => {
       if (!response.ok) throw new Error(`Referral capture returned ${response.status}`);
