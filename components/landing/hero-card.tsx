@@ -138,13 +138,13 @@ export function HeroCard() {
 
   return (
     <div className="pixel-border bg-arcade-cream-soft dark:bg-arcade-dark-soft p-5 sm:p-8">
-      <div className="mb-6 pb-5 border-b-2 border-arcade-ink/15 dark:border-arcade-cream/15 flex items-baseline justify-between gap-3">
+      <div className="mb-6 pb-5 border-b-2 border-arcade-ink/15 dark:border-arcade-cream/15 flex flex-wrap items-baseline justify-between gap-3">
         <h1 className="font-pixel text-base sm:text-lg md:text-xl tracking-tight leading-none">
           RateMyGithub.com
         </h1>
         <Link
           href="/style"
-          className="font-pixel text-[9px] sm:text-[10px] uppercase tracking-widest opacity-60 hover:opacity-100 hover:text-arcade-red"
+          className="ml-auto font-pixel text-[9px] sm:text-[10px] uppercase tracking-widest opacity-60 hover:opacity-100 hover:text-arcade-red"
         >
           Style
         </Link>

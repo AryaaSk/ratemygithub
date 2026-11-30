@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CommunityPromo } from "@/components/community/shell";
 import { TabStrip, type TabKey } from "@/components/leaderboard/tab-strip";
 import { LeaderboardRow } from "@/components/leaderboard/row";
 import { normalizeLeaderboardLogin, type LeaderboardPage } from "@/lib/leaderboard";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 
-export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }) {
+export function LeaderboardPanel({ initialTop, sidebar }: { initialTop: LeaderboardPage; sidebar?: ReactNode }) {
   const [view, setView] = useState({ kind: "top" as TabKey, data: initialTop });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
@@ -89,7 +90,9 @@ export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }
   );
 
   return (
-    <section ref={section} className="space-y-3 scroll-mt-6" aria-label="GitHub leaderboard">
+    <>
+    <aside aria-label="Community and profile search" className="min-w-0 space-y-6 lg:col-start-2 lg:row-start-2 xl:col-start-3">
+      <CommunityPromo />
       <form onSubmit={(event) => {
         event.preventDefault();
         const login = normalizeLeaderboardLogin(search);
@@ -98,17 +101,20 @@ export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }
           return;
         }
         void load("top", 1, false, login);
-      }} className="space-y-2 py-2" role="search" aria-label="Find a leaderboard profile">
+      }} className="space-y-3 pixel-border bg-arcade-cream dark:bg-arcade-dark-soft p-4 sm:p-5" role="search" aria-label="Find a leaderboard profile">
         <label htmlFor="leaderboard-search" className="block font-pixel text-[9px] uppercase tracking-widest">Find a profile</label>
-        <div className="flex pixel-border-sm bg-arcade-cream dark:bg-arcade-dark-soft">
+        <div className="flex lg:flex-col pixel-border-sm bg-arcade-cream dark:bg-arcade-dark-soft">
           <input id="leaderboard-search" value={search} onChange={(event) => setSearch(event.target.value)}
             placeholder="GitHub username" maxLength={41} required autoComplete="off" autoCapitalize="none" spellCheck={false}
             aria-describedby="leaderboard-search-hint"
             className="min-w-0 flex-1 bg-transparent px-3 py-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-arcade-blue" />
-          <button type="submit" disabled={loading} className="shrink-0 border-l-2 border-arcade-ink dark:border-arcade-cream bg-arcade-blue px-3 sm:px-4 font-pixel text-[9px] uppercase text-white hover:brightness-110 disabled:opacity-50">Find rank →</button>
+          <button type="submit" disabled={loading} className="shrink-0 border-l-2 lg:border-l-0 lg:border-t-2 border-arcade-ink dark:border-arcade-cream bg-arcade-blue px-3 sm:px-4 py-3 font-pixel text-[9px] uppercase text-white hover:brightness-110 disabled:opacity-50">Find rank →</button>
         </div>
         <p id="leaderboard-search-hint" className="text-xs opacity-60">Jump to their rank and see who’s above and below.</p>
       </form>
+      <div className="hidden lg:block">{sidebar}</div>
+    </aside>
+    <section ref={section} className="min-w-0 space-y-3 scroll-mt-6 lg:col-start-1 lg:row-start-2 xl:col-start-2" aria-label="GitHub leaderboard">
       <TabStrip value={kind} onChange={(next) => void load(next, next === kind ? page : 1)} />
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs opacity-70" aria-live="polite">
         <span>{loading ? "Loading scores…" : total === 0 ? "No rated profiles yet" : kind === "top" ? `Showing ${start + 1}–${start + rows.length} of ${total.toLocaleString()} profiles` : `Lowest ${rows.length} scores · ${total.toLocaleString()} profiles rated`}</span>
@@ -138,5 +144,6 @@ export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }
       </div>
       {kind === "top" && pages > 1 && pagination}
     </section>
+    </>
   );
 }

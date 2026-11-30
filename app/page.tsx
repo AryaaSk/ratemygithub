@@ -1,4 +1,3 @@
-import { CommunityPromo } from "@/components/community/shell";
 import { HeroCard } from "@/components/landing/hero-card";
 import { LeaderboardPanel } from "@/components/landing/leaderboard-panel";
 import { DailyVibesPanel } from "@/components/landing/daily-vibes-panel";
@@ -21,52 +20,20 @@ export default async function Home() {
         <div className="flex justify-end lg:hidden mb-6">
           <CreditBlock />
         </div>
-        {/* Layout matrix:
-              < lg → single column, full vibes panel below leaderboard
-              lg   → 2 cols, full vibes panel sticky on the right
-              xl+  → 3 cols, stats+climbers left | center | roasts right
-              The grid uses auto/1fr rows so the asides can be placed in
-              row 2 — that way they start aligned with the leaderboard,
-              not the HeroCard, and they sit clear of the absolute-
-              positioned "i work for Aryaa SK" credit block. */}
-        <div
-          className="
-            lg:grid lg:gap-8 lg:items-start
-            lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_1fr]
-            xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6
-          "
-        >
-          {/* Left sidebar — only on xl+. Placed at col 1, row 2 (alongside
-              the leaderboard, not the HeroCard). */}
-          <aside className="hidden xl:block xl:col-start-1 xl:row-start-2 xl:sticky xl:top-20 xl:self-start">
-            <DailyVibesPanel
-              data={vibes}
-              sections={["stats", "climbers"]}
-              compact
-            />
-          </aside>
-
-          {/* Center / main column — spans both grid rows so HeroCard and
-              Leaderboard stack normally inside it. */}
-          <div className="space-y-6 sm:space-y-8 lg:col-start-1 lg:row-span-2 xl:col-start-2">
+        <div className="grid gap-6 sm:gap-8 lg:items-start lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
+          <div className="min-w-0 lg:col-start-1 lg:row-start-1 xl:col-start-2">
             <HeroCard />
-            <CommunityPromo />
-            <LeaderboardPanel initialTop={top} />
-            {/* Mobile: full vibes panel sits below the leaderboard */}
-            <div className="lg:hidden">
-              <DailyVibesPanel data={vibes} />
-            </div>
           </div>
-
-          {/* Right sidebar — lg+ at col 2 row 2 (lg) / col 3 row 2 (xl). */}
-          <aside className="hidden lg:block lg:col-start-2 lg:row-start-2 xl:col-start-3 lg:sticky lg:top-20 lg:self-start">
-            <div className="xl:hidden">
-              <DailyVibesPanel data={vibes} />
-            </div>
-            <div className="hidden xl:block">
-              <DailyVibesPanel data={vibes} sections={["roasts"]} compact />
-            </div>
+          <aside className="hidden xl:block xl:col-start-1 xl:row-start-2 xl:sticky xl:top-20 xl:self-start">
+            <DailyVibesPanel data={vibes} sections={["stats", "climbers"]} compact />
           </aside>
+          <LeaderboardPanel initialTop={top} sidebar={
+            <>
+              <div className="xl:hidden"><DailyVibesPanel data={vibes} /></div>
+              <div className="hidden xl:block"><DailyVibesPanel data={vibes} sections={["roasts"]} compact /></div>
+            </>
+          } />
+          <div className="lg:hidden"><DailyVibesPanel data={vibes} /></div>
         </div>
       </main>
 
