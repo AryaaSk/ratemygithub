@@ -1,104 +1,79 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { validateGithubLogin } from "@/lib/github/validate";
-import { upsertUser, markJobDone, markJobFailed } from "@/lib/db/queries";
-import { claimRatingJob, consumeBudget } from "@/lib/protection/server";
+import { loginSchema } from "@/lib/community/shared";
+import { consumeBudget } from "@/lib/protection/server";
 import {
   readLimitedJson,
   requestIp,
   RequestError,
 } from "@/lib/protection/http";
 import { verifyTurnstile } from "@/lib/turnstile";
-import { runAgent } from "@/lib/agent/run";
-import { db, schema } from "@/lib/db/client";
 import { resolveActiveReferralVisit } from "@/lib/referrals/server";
 import { REFERRAL_COOKIE_NAME } from "@/lib/referrals/shared";
-
+import { savedRating, enqueueRating, ratingStatus } from "@/lib/rating/store";
+import { dispatchRatingQueue } from "@/lib/rating/dispatch";
 export const runtime = "nodejs";
-// 300s is the Vercel Pro ceiling. Our p50 is ~75s and p95 is ~105s, so we
-// need headroom beyond 60s or every slow profile 504s before finishing.
 export const maxDuration = 300;
-
-const BodySchema = z.object({
-  login: z.string().min(1).max(39),
-  email: z
-    .string()
-    .email()
-    .optional()
-    .or(z.literal("").transform(() => undefined)),
+const Body = z.object({
+  login: loginSchema,
+  email: z.string().email().max(254).optional().or(z.literal("")),
+  refresh: z.boolean().default(false),
   turnstileToken: z.string().optional(),
 });
-
-/**
- * Friendly user-facing error. The raw server message stays in the logs.
- * `code` is something the frontend can key off of; `userMessage` is plain English.
- */
-function friendlyError(raw: string): { code: string; userMessage: string } {
-  const m = raw.toLowerCase();
-  const openAISelected =
-    (process.env.RANKING_PROVIDER ?? "anthropic").toLowerCase() === "openai";
-  if (
-    !m.includes("github") &&
-    (m.includes("openai") ||
-      (openAISelected &&
-        (m.includes("rate limit") ||
-          m.includes("429") ||
-          m.includes("modeltimeout") ||
-          m.includes("max turns") ||
-          m.includes("overloaded"))))
-  ) {
-    return {
-      code: "openai_transient",
-      userMessage: "The OpenAI grader was busy. Retry in a few seconds.",
-    };
-  }
-  if (m.includes("rate limit") || m.includes("403") || m.includes("429")) {
-    return {
-      code: "github_rate_limited",
-      userMessage:
-        "GitHub throttled our API calls. Give it a minute and try again.",
-    };
-  }
-  if (m.includes("schema") || m.includes("validation")) {
-    return {
-      code: "grader_shape",
-      userMessage:
-        "The grader returned an unusual response. Retry — this almost always works the second time.",
-    };
-  }
-  if (m.includes("timeout") || m.includes("aborted") || m.includes("504")) {
-    return {
-      code: "timeout",
-      userMessage:
-        "Scoring timed out. Anthropic or GitHub may be slow — retry in a minute, it usually works the second time.",
-    };
-  }
-  if (m.includes("anthropic") || m.includes("overloaded")) {
-    return {
-      code: "anthropic_transient",
-      userMessage: "Anthropic's API was busy. Retry in a few seconds.",
-    };
-  }
-  if (m.includes("no non-fork repos")) {
-    return {
-      code: "empty_profile",
-      userMessage: "This user has no original public repos to score.",
-    };
-  }
-  return {
-    code: "scoring_failed",
-    userMessage:
-      "Something went wrong scoring this profile. Retry — if it keeps failing, tell us the username.",
-  };
-}
-
 export async function POST(req: NextRequest) {
-  const reqStart = Date.now();
-  let json: unknown;
-  const ip = requestIp(req);
   try {
-    json = await readLimitedJson(req);
+    const parsed = Body.safeParse(await readLimitedJson(req));
+    if (!parsed.success)
+      throw new RequestError(parsed.error.issues[0].message, 400, "invalid");
+    const input = parsed.data;
+    // Read-only fast path: no GitHub calls, quota checks, or new scoring jobs.
+    const saved = await savedRating(input.login);
+    if (
+      saved &&
+      (!input.refresh || Date.now() - Date.parse(saved.ratedAt) < 86400000)
+    )
+      return NextResponse.json(saved);
+    const ip = requestIp(req);
     await consumeBudget("rating:attempts", ip, 30, 3600);
+    const bot = await verifyTurnstile(input.turnstileToken || null, ip);
+    if (!bot.ok)
+      throw new RequestError(
+        "Bot check failed. Please refresh and try again.",
+        400,
+        "turnstile",
+      );
+    let referralVisitId: string | null = null;
+    try {
+      referralVisitId = await resolveActiveReferralVisit(
+        req.cookies.get(REFERRAL_COOKIE_NAME)?.value,
+      );
+    } catch {
+      console.warn("[queue] referral attribution unavailable");
+    }
+    const result = await enqueueRating({
+      login: input.login,
+      ip,
+      email: input.email,
+      referralVisitId,
+      refresh: input.refresh,
+    });
+    if (result.status === "done") return NextResponse.json(result);
+    after(() => dispatchRatingQueue(1));
+    const state = await ratingStatus(result.jobId);
+    if (req.headers.get("x-rating-queue") !== "1")
+      return NextResponse.json(
+        {
+          ...state,
+          error:
+            "Your rating is queued. Refresh this page and enter your username again to track it.",
+          code: "queued",
+        },
+        { status: 503, headers: { "Retry-After": "5" } },
+      );
+    return NextResponse.json(state, {
+      status: 202,
+      headers: { "Cache-Control": "no-store", "Retry-After": "5" },
+    });
   } catch (error) {
     if (error instanceof RequestError)
       return NextResponse.json(
@@ -110,204 +85,14 @@ export async function POST(req: NextRequest) {
             : {},
         },
       );
-    console.error("[rmg] rating admission unavailable", error);
+    console.error("[queue] submission failed", error);
     return NextResponse.json(
       {
         error:
-          "Rating service temporarily unavailable. Please try again shortly.",
-        code: "db_unavailable",
+          "The rating service is temporarily unavailable. Please try again shortly.",
+        code: "unavailable",
       },
       { status: 503 },
-    );
-  }
-
-  const parsed = BodySchema.safeParse(json);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid body.", issues: parsed.error.flatten() },
-      { status: 400 },
-    );
-  }
-
-  // Bot check (soft-disabled without Turnstile env).
-  try {
-    const turnstile = await verifyTurnstile(
-      parsed.data.turnstileToken ?? null,
-      ip,
-    );
-    if (!turnstile.ok) {
-      return NextResponse.json(
-        {
-          error: "Bot check failed. Refresh and try again.",
-          code: "turnstile",
-        },
-        { status: 400 },
-      );
-    }
-  } catch (e) {
-    // Never let Turnstile infra problems block a rating.
-    console.warn(
-      `[rmg] turnstile check errored; allowing through: ${(e as Error).message}`,
-    );
-  }
-
-  // Validate username (regex + live GitHub check + must be a real user).
-  let validated;
-  try {
-    validated = await validateGithubLogin(parsed.data.login);
-  } catch (e) {
-    console.error(`[rmg] validate threw: ${(e as Error).message}`);
-    return NextResponse.json(
-      {
-        error: "Couldn't reach GitHub to verify that username. Try again.",
-        code: "github_unreachable",
-      },
-      { status: 502 },
-    );
-  }
-  if (!validated.ok) {
-    const status =
-      validated.code === "not_found" || validated.code === "malformed"
-        ? 400
-        : validated.code === "not_a_user"
-          ? 400
-          : validated.code === "rate_limited"
-            ? 429
-            : validated.code === "auth"
-              ? 503
-              : 502;
-    return NextResponse.json(
-      { error: validated.message, code: validated.code },
-      { status },
-    );
-  }
-
-  const { login, loginKey, avatarUrl, name, bio, createdAt } = validated.user;
-
-  // Upsert user so the avatar renders while scoring runs.
-  try {
-    await upsertUser({
-      login: loginKey,
-      displayLogin: login,
-      avatarUrl,
-      name,
-      bio,
-      email: parsed.data.email ?? null,
-      githubJoinedAt: createdAt,
-    });
-  } catch (e) {
-    console.error(`[rmg] upsertUser failed: ${(e as Error).message}`);
-    return NextResponse.json(
-      {
-        error: "Database unavailable. Try again in a minute.",
-        code: "db_unavailable",
-      },
-      { status: 503 },
-    );
-  }
-
-  // Atomically reserve this profile and an IP slot before any paid scoring.
-  let jobId: string;
-  try {
-    const claim = await claimRatingJob(loginKey, ip);
-    if (claim.status === "cooldown")
-      return NextResponse.json(
-        {
-          error: `${login} already has a rating in the last 24h.`,
-          code: "cooldown",
-        },
-        { status: 429 },
-      );
-    if (claim.status === "in_progress")
-      return NextResponse.json(
-        {
-          error: `${login} is already being rated. Please try again in a minute.`,
-          code: "in_progress",
-        },
-        { status: 409, headers: { "Retry-After": "30" } },
-      );
-    if (claim.status === "ip_limit")
-      return NextResponse.json(
-        {
-          error: "Too many submissions from this IP. Try again in an hour.",
-          code: "ip_rate_limited",
-        },
-        { status: 429, headers: { "Retry-After": "3600" } },
-      );
-    jobId = claim.jobId;
-  } catch (error) {
-    console.error("[rmg] atomic rating admission failed", error);
-    return NextResponse.json(
-      {
-        error:
-          "Rating service temporarily unavailable. Please try again shortly.",
-        code: "db_unavailable",
-      },
-      { status: 503 },
-    );
-  }
-
-  try {
-    // Attribution must never block a paid scoring run. Resolve the HTTP-only
-    // visit cookie before scoring and fall back to NULL on any analytics error.
-    let referralVisitId: string | null = null;
-    try {
-      referralVisitId = await resolveActiveReferralVisit(
-        req.cookies.get(REFERRAL_COOKIE_NAME)?.value,
-      );
-    } catch (error) {
-      console.warn(
-        `[rmg] referral attribution lookup failed: ${(error as Error).message}`,
-      );
-    }
-
-    const { rating, heatmapWindowDays } = await runAgent(loginKey);
-    const [row] = await db()
-      .insert(schema.ratings)
-      .values({
-        login: loginKey,
-        score: rating.overallScore,
-        tier: rating.tier,
-        categoryScores: rating.categoryScores,
-        categoryReasoning: rating.categoryReasoning,
-        languages: rating.languages,
-        heatmap: rating.heatmap,
-        repos: rating.repos,
-        roasts: rating.roasts,
-        timeline: rating.timeline,
-        totals: rating.totals,
-        heatmapWindowDays,
-        referralVisitId,
-        rubricVersion: rating.rubricVersion,
-      })
-      .returning({ id: schema.ratings.id });
-    await markJobDone(jobId, row.id);
-    console.log(
-      `[rmg] ${login} done · overall=${rating.overallScore} tier=${rating.tier} · ${((Date.now() - reqStart) / 1000).toFixed(1)}s total`,
-    );
-    return NextResponse.json({
-      login,
-      ratingId: row.id,
-      score: rating.overallScore,
-      tier: rating.tier,
-      status: "done",
-    });
-  } catch (err) {
-    const raw = (err as Error).message ?? "Unknown failure.";
-    console.error(
-      `[rmg] ${login} FAILED after ${((Date.now() - reqStart) / 1000).toFixed(1)}s: ${raw}`,
-    );
-    const friendly = friendlyError(raw);
-    // Best-effort: mark the job failed so observability is correct. If the DB
-    // is the thing that died, swallow this — we already have a user response.
-    try {
-      await markJobFailed(jobId, raw);
-    } catch (e) {
-      console.error(`[rmg] markJobFailed also failed: ${(e as Error).message}`);
-    }
-    return NextResponse.json(
-      { error: friendly.userMessage, code: friendly.code },
-      { status: 500 },
     );
   }
 }

@@ -1,10 +1,15 @@
 "use client";
 
+import { requestRating, type WaitingRating } from "@/lib/rating/client";
+import { QueueNotice } from "@/components/forms/queue-notice";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PixelButton } from "@/components/arcade/pixel-button";
-import { UsernameInput, isValidGithubLogin } from "@/components/forms/username-input";
+import {
+  UsernameInput,
+  isValidGithubLogin,
+} from "@/components/forms/username-input";
 import { EmailInput } from "@/components/forms/email-input";
 import { ConfirmModal } from "@/components/forms/confirm-modal";
 import { captureReferralFromLocation } from "@/lib/referrals/client";
@@ -14,6 +19,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 type Phase =
   | { kind: "idle" }
   | { kind: "confirming" }
+  | { kind: "queued"; state: WaitingRating }
   | { kind: "scoring"; login: string; startedAt: number }
   | { kind: "done"; login: string }
   | { kind: "error"; message: string };
@@ -21,22 +27,22 @@ type Phase =
 // [label, cumulative seconds at which this stage BECOMES current]
 // Timings mapped to the actual three-pass pipeline. Total ~90s wall clock.
 const STAGES: Array<[string, number]> = [
-  ["INSERTING COIN",                       0],
-  ["DIALING GITHUB",                       2],
-  ["FETCHING YOUR PROFILE",                4],
-  ["COUNTING YOUR REPOS",                  7],
-  ["SCANNING LAST 90 DAYS OF WORK",       10],
-  ["BUILDING YOUR FILE TREE",             13],
-  ["ASKING CLAUDE WHICH FILES MATTER",    16],
-  ["READING YOUR ACTUAL CODE",            22],
-  ["JUDGING EACH REPO IN PARALLEL",       28],
-  ["HUNTING FOR MISSING READMES",         36],
-  ["MEASURING YOUR COMMIT CADENCE",       44],
-  ["CROSS-REFERENCING AGAINST TORVALDS",  52],
-  ["AGGREGATING SIX DIMENSIONS",          60],
-  ["COMPARING YOU TO THE MEDIAN CODER",   68],
-  ["WRITING PERSONALISED ROASTS",         76],
-  ["SEALING YOUR VERDICT",                84],
+  ["INSERTING COIN", 0],
+  ["DIALING GITHUB", 2],
+  ["FETCHING YOUR PROFILE", 4],
+  ["COUNTING YOUR REPOS", 7],
+  ["SCANNING LAST 90 DAYS OF WORK", 10],
+  ["BUILDING YOUR FILE TREE", 13],
+  ["ASKING CLAUDE WHICH FILES MATTER", 16],
+  ["READING YOUR ACTUAL CODE", 22],
+  ["JUDGING EACH REPO IN PARALLEL", 28],
+  ["HUNTING FOR MISSING READMES", 36],
+  ["MEASURING YOUR COMMIT CADENCE", 44],
+  ["CROSS-REFERENCING AGAINST TORVALDS", 52],
+  ["AGGREGATING SIX DIMENSIONS", 60],
+  ["COMPARING YOU TO THE MEDIAN CODER", 68],
+  ["WRITING PERSONALISED ROASTS", 76],
+  ["SEALING YOUR VERDICT", 84],
 ];
 const ESTIMATED_TOTAL = 90;
 
@@ -73,19 +79,18 @@ export function HeroCard() {
       // Make last-touch attribution deterministic even if the user submits
       // immediately after landing and the background capture is still pending.
       await captureReferralFromLocation();
-      const res = await fetch("/api/rate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ login, email: email || undefined }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setPhase({
-          kind: "error",
-          message: body?.error ?? `Rejected (HTTP ${res.status}).`,
-        });
-        return;
-      }
+      const body = await requestRating(
+        { login, email: email || undefined },
+        (state) => {
+          if (state.status === "running")
+            setPhase((previous) =>
+              previous.kind === "scoring"
+                ? previous
+                : { kind: "scoring", login, startedAt: Date.now() },
+            );
+          else setPhase({ kind: "queued", state });
+        },
+      );
       const canonicalLogin = (body.login as string) ?? login;
       setPhase({ kind: "done", login: canonicalLogin });
       router.push(`/u/${canonicalLogin}`);
@@ -97,22 +102,22 @@ export function HeroCard() {
     }
   }
 
-  const busy = phase.kind === "scoring";
+  const busy = phase.kind === "scoring" || phase.kind === "queued";
 
   // Tick every 250ms while scoring so the progress bar moves smoothly.
-  const [, force] = useState(0);
+  const [clockNow, setClockNow] = useState(0);
   useEffect(() => {
-    if (!busy) return;
-    const id = setInterval(() => force((n) => n + 1), 250);
+    if (phase.kind !== "scoring") return;
+    const id = setInterval(() => setClockNow(Date.now()), 250);
     return () => clearInterval(id);
-  }, [busy]);
+  }, [phase.kind]);
 
   let stageIdx = 0;
   let barPct = 0;
   let elapsedSec = 0;
   let flavorLine = "";
   if (phase.kind === "scoring") {
-    elapsedSec = (Date.now() - phase.startedAt) / 1000;
+    elapsedSec = (Math.max(clockNow, phase.startedAt) - phase.startedAt) / 1000;
     // Asymptote: ease-out so the bar slows as it approaches 95%. Keeps
     // the perceived speed honest when we go over-budget.
     const progress = Math.min(1, elapsedSec / ESTIMATED_TOTAL);
@@ -159,6 +164,7 @@ export function HeroCard() {
           </p>
         )}
 
+        {phase.kind === "queued" && <QueueNotice state={phase.state} />}
         {phase.kind === "scoring" && (
           <div className="pixel-border-sm bg-arcade-cream dark:bg-arcade-dark px-3 py-3 space-y-2">
             <div className="flex items-baseline justify-between gap-3">
@@ -196,7 +202,11 @@ export function HeroCard() {
             variant="primary"
             disabled={!canSubmit || busy}
           >
-            {busy ? "Scoring…" : "Rate Me →"}
+            {phase.kind === "queued"
+              ? "Queued…"
+              : busy
+                ? "Scoring…"
+                : "Rate Me →"}
           </PixelButton>
         </div>
       </form>

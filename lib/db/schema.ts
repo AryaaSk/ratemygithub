@@ -10,6 +10,7 @@ import {
   uniqueIndex,
   index,
   primaryKey,
+  boolean,
 } from "drizzle-orm/pg-core";
 
 export const jobStatusEnum = pgEnum("job_status", [
@@ -148,6 +149,18 @@ export const jobs = pgTable(
       .notNull()
       .defaultNow(),
     clientIp: text("client_ip"),
+    queueManaged: boolean("queue_managed").notNull().default(false),
+    attempts: integer("attempts").notNull().default(0),
+    notBefore: timestamp("not_before", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    githubUsage: jsonb("github_usage").$type<{
+      rest: number;
+      graphql: number;
+      raw: number;
+      cacheHits: number;
+    }>(),
   },
   (t) => [
     index("jobs_login_status_idx").on(t.login, t.status),
@@ -234,3 +247,28 @@ export const requestBuckets = pgTable(
   },
   (t) => [index("request_buckets_expiry_idx").on(t.expiresAt)],
 );
+
+export const ratingQueue = pgTable("rating_queue", {
+  jobId: uuid("job_id")
+    .primaryKey()
+    .references(() => jobs.id, { onDelete: "cascade" }),
+  email: text("email"),
+  referralVisitId: uuid("referral_visit_id").references(
+    () => referralVisits.id,
+    { onDelete: "set null" },
+  ),
+  forceRefresh: boolean("force_refresh").notNull().default(false),
+});
+export const githubQuota = pgTable("github_quota", {
+  resource: text("resource").primaryKey(),
+  remaining: integer("remaining").notNull().default(0),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull().defaultNow(),
+  blockedUntil: timestamp("blocked_until", { withTimezone: true }),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+  refreshLeaseUntil: timestamp("refresh_lease_until", { withTimezone: true }),
+});
+export const githubCache = pgTable("github_cache", {
+  key: text("key").primaryKey(),
+  body: jsonb("body").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});

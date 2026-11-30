@@ -68,6 +68,9 @@ async function main() {
   await sql.unsafe(
     readFileSync(resolve(root, "drizzle/0003_request_protection.sql"), "utf8"),
   );
+  await sql.unsafe(
+    readFileSync(resolve(root, "drizzle/0004_rating_queue.sql"), "utf8"),
+  );
   const seedProfiles = [
     ...MOCK_USERS,
     ...MOCK_FILLER.filter((p) =>
@@ -136,6 +139,7 @@ async function main() {
     AGENT_MODE: "mock",
     RANKING_PROVIDER: "anthropic",
     RMG_LOCAL_PREVIEW: "1",
+    CRON_SECRET: "local-preview-queue",
     OPENAI_API_KEY: "",
     ANTHROPIC_API_KEY: "",
     GITHUB_TOKEN: "",

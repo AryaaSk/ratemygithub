@@ -1,3 +1,4 @@
+import { RefreshRatingButton } from "@/components/profile/refresh-rating-button";
 import { EntryForm } from "@/components/community/forms";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -56,10 +57,7 @@ export default async function ProfilePage({
   return (
     <div className="flex-1">
       <header className="px-4 sm:px-8 py-4 sm:py-6 flex items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="font-pixel text-xs sm:text-sm tracking-tight"
-        >
+        <Link href="/" className="font-pixel text-xs sm:text-sm tracking-tight">
           ← RATE MY GITHUB
         </Link>
         <ShareCardButton
@@ -143,7 +141,23 @@ export default async function ProfilePage({
       </section>
 
       <main className="mx-auto max-w-5xl px-4 sm:px-8 py-8 sm:py-12 space-y-10 sm:space-y-14">
-        <section className="arena-panel arena-rematch"><div><span className="arena-tag">GOT A SCORE. GOT A RIVAL?</span><h2>Give your friends something to beat.</h2></div><EntryForm endpoint="/api/challenges" initialLogin={u.login} button="Challenge a friend" compact /></section>
+        <section className="arena-panel arena-rematch">
+          <div>
+            <span className="arena-tag">GOT A SCORE. GOT A RIVAL?</span>
+            <h2>Give your friends something to beat.</h2>
+          </div>
+          <EntryForm
+            endpoint="/api/challenges"
+            initialLogin={u.login}
+            button="Challenge a friend"
+            compact
+          />
+        </section>
+        <RefreshRatingButton
+          login={u.login}
+          key={`${u.login}:${u.ratedAt}`}
+          ratedAt={u.ratedAt}
+        />
         <Block title="01 · Roasts">
           <RoastTags roasts={u.roasts} />
         </Block>
@@ -173,7 +187,11 @@ export default async function ProfilePage({
 
         <Block title="04 · Numbers">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <Stat label="Owned repos" sub="non-fork" value={u.totalRepos.toLocaleString()} />
+            <Stat
+              label="Owned repos"
+              sub="non-fork"
+              value={u.totalRepos.toLocaleString()}
+            />
             <Stat
               label="Commits"
               sub="last 12 months"

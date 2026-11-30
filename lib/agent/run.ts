@@ -1,14 +1,15 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import {
-  fetchContributions,
+  fetchProfile,
+  fetchCommitBatch,
+  type GitHubProfile,
+} from "@/lib/github/profile";
+import {
   fetchEvents,
   fetchFile,
   fetchReadme,
-  fetchRepoCommits,
   fetchRepoTree,
-  fetchRepos,
-  fetchUser,
   type GHRepo,
   type GHTreeItem,
 } from "@/lib/github/fetcher";
@@ -25,10 +26,7 @@ import {
   buildPass3System,
 } from "./system-prompt";
 import { wrapUntrusted } from "./wrap-untrusted";
-import {
-  RatingOutputSchema,
-  type RatingOutput,
-} from "@/lib/scoring/schema";
+import { RatingOutputSchema, type RatingOutput } from "@/lib/scoring/schema";
 import { normalizeRatingOutput } from "@/lib/scoring/normalize";
 import { tierForScore, weightedOverall } from "@/lib/scoring/rubric";
 import { OpenAIRankingProvider } from "./openai-provider";
@@ -122,9 +120,14 @@ function makeUsageAccumulator(): UsageAccumulator {
       let totalInput = 0;
       let totalOutput = 0;
       let totalCost = 0;
-      const perModel: Array<{ model: string; bucket: UsageBucket; cost: number }> = [];
+      const perModel: Array<{
+        model: string;
+        bucket: UsageBucket;
+        cost: number;
+      }> = [];
       for (const [model, bucket] of byModel.entries()) {
-        const p = PRICING_PER_MTOK[model] ?? PRICING_PER_MTOK["claude-sonnet-4-6"];
+        const p =
+          PRICING_PER_MTOK[model] ?? PRICING_PER_MTOK["claude-sonnet-4-6"];
         // Cached input reads are priced at 10% of regular input on Anthropic.
         // We treat cache-creation writes as full price (they're only paid once).
         const cost =
@@ -347,7 +350,14 @@ const SUBMIT_RATING_TOOL: Anthropic.Tool = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["name", "language", "stars", "lastCommit", "score", "summary"],
+          required: [
+            "name",
+            "language",
+            "stars",
+            "lastCommit",
+            "score",
+            "summary",
+          ],
           properties: {
             name: { type: "string", minLength: 1, maxLength: 100 },
             language: { type: "string", minLength: 1, maxLength: 40 },
@@ -407,7 +417,10 @@ const SUBMIT_RATING_TOOL: Anthropic.Tool = {
 // ===========================================================================
 // runAgent — three-pass orchestration
 // ===========================================================================
-export async function runAgent(login: string): Promise<RunResult> {
+export async function runAgent(
+  login: string,
+  initialProfile?: GitHubProfile,
+): Promise<RunResult> {
   const mode = resolveAgentMode(process.env.AGENT_MODE);
   const provider = resolveRankingProvider(process.env.RANKING_PROVIDER);
   const log = makeLogger(login);
@@ -451,13 +464,10 @@ export async function runAgent(login: string): Promise<RunResult> {
   log("start", `provider=${provider}`);
 
   // ------- Cheap GitHub fan-out ------------------------------------------
-  log("fetching user + repos + events + contributions in parallel");
-  const [user, repos, events, contributions] = await Promise.all([
-    fetchUser(login),
-    fetchRepos(login),
-    fetchEvents(login),
-    fetchContributions(login),
-  ]);
+  log("fetching profile + repositories + contributions in one GraphQL query");
+  const profile = initialProfile ?? (await fetchProfile(login));
+  const { user, repos, contributions } = profile;
+  const events = await fetchEvents(login);
   log(
     "github-meta",
     `${repos.length} repos · ${events.length} events · user type=${user.type} · contributions=${
@@ -494,25 +504,23 @@ export async function runAgent(login: string): Promise<RunResult> {
 
   // ------- Parallel per-repo: tree + readme + commits --------------------
   const bundleStart = Date.now();
-  const repoBundles: RepoBundle[] = await Promise.all(
-    topRepos.map(async (repo) => {
-      const [tree, readme, commits] = await Promise.all([
-        fetchRepoTree(login, repo.name, repo.default_branch).catch(() => []),
-        fetchReadme(login, repo.name),
-        fetchRepoCommits(login, repo.name),
-      ]);
+  const commitBatch = await fetchCommitBatch(login, topRepos);
+  const repoBundles: RepoBundle[] = await mapWithConcurrency(
+    topRepos,
+    3,
+    async (repo) => {
+      const ref = repo.head_sha ?? repo.default_branch;
+      const tree = repo.is_empty ? [] : await fetchRepoTree(login, repo.name, ref);
+      const readme = await fetchReadme(login, repo.name, ref, tree);
+      const commits = commitBatch.get(repo.name) ?? [];
       return {
         repo,
         tree,
         readme: (readme ?? "").slice(0, MAX_README_CHARS) || null,
         commits,
-        flags: detectPresenceFlags({
-          tree,
-          readme,
-          language: repo.language,
-        }),
+        flags: detectPresenceFlags({ tree, readme, language: repo.language }),
       };
-    }),
+    },
   );
   log(
     "bundles",
@@ -524,7 +532,13 @@ export async function runAgent(login: string): Promise<RunResult> {
   );
 
   // ------- Server-computed stats -----------------------------------------
-  const stats = buildStats({ user, repos, events, commitsByRepo, contributions });
+  const stats = buildStats({
+    user,
+    repos,
+    events,
+    commitsByRepo,
+    contributions,
+  });
   log(
     "stats",
     `heatmap-window=${stats.heatmapWindowDays}d · commits-yr=${stats.totalCommitsYear ?? "n/a"} · prs-yr=${stats.totalPRsYear ?? "n/a"} · nightOwl=${stats.nightOwlPct}% · solo=${stats.soloPct}% · langs=${stats.langPcts.length} · joined=${stats.githubJoinedAt?.slice(0, 10) ?? "?"} · staleRepoRatio=${stats.staleRepoRatio} · multiRepoVolume=${stats.multiRepoVolume} · privateWorkLikely=${stats.privateWorkLikely}`,
@@ -555,28 +569,27 @@ export async function runAgent(login: string): Promise<RunResult> {
   );
 
   // ------- Fetch selected files (parallel) ------------------------------
-  const filesByRepo = new Map<string, Array<{ path: string; content: string }>>();
+  const filesByRepo = new Map<
+    string,
+    Array<{ path: string; content: string }>
+  >();
   const fileStart = Date.now();
-  await Promise.all(
-    selection.selections.map(async (s) => {
-      const bundle = repoBundles.find((b) => b.repo.name === s.repo);
-      if (!bundle) return;
-      const branch = bundle.repo.default_branch;
-      const picked = s.files.slice(0, FILES_PER_REPO);
-      const files = await Promise.all(
-        picked.map(async (path) => {
-          const content = await fetchFile(login, s.repo, path, branch);
-          return content
-            ? { path, content: content.slice(0, MAX_FILE_CHARS) }
-            : null;
-        }),
-      );
-      filesByRepo.set(
-        s.repo,
-        files.filter((f): f is { path: string; content: string } => !!f),
-      );
-    }),
-  );
+  await mapWithConcurrency(selection.selections, 2, async (s) => {
+    const bundle = repoBundles.find((b) => b.repo.name === s.repo);
+    if (!bundle) return;
+    const branch = bundle.repo.head_sha ?? bundle.repo.default_branch;
+    const picked = s.files.slice(0, FILES_PER_REPO);
+    const files = await mapWithConcurrency(picked, 4, async (path) => {
+      const content = await fetchFile(login, s.repo, path, branch);
+      return content
+        ? { path, content: content.slice(0, MAX_FILE_CHARS) }
+        : null;
+    });
+    filesByRepo.set(
+      s.repo,
+      files.filter((f): f is { path: string; content: string } => !!f),
+    );
+  });
   const totalFiles = Array.from(filesByRepo.values()).reduce(
     (a, f) => a + f.length,
     0,
@@ -612,7 +625,11 @@ export async function runAgent(login: string): Promise<RunResult> {
         const result = openai
           ? await openai.scoreRepo(input)
           : await pass2Repo(client!, input, usage);
-        return { bundle: b, result: { ...result, name: b.repo.name }, error: null };
+        return {
+          bundle: b,
+          result: { ...result, name: b.repo.name },
+          error: null,
+        };
       } catch (err) {
         return {
           bundle: b,
@@ -632,9 +649,7 @@ export async function runAgent(login: string): Promise<RunResult> {
   if (pass2Err.length > 0) {
     log(
       "pass2-errors",
-      pass2Err
-        .map((r) => `${r.bundle.repo.name}: ${r.error}`)
-        .join(" | "),
+      pass2Err.map((r) => `${r.bundle.repo.name}: ${r.error}`).join(" | "),
     );
   }
 
@@ -767,8 +782,10 @@ export async function runAgent(login: string): Promise<RunResult> {
   for (const r of rating.repos) {
     const b = bumpedByName.get(r.name);
     if (!b) continue;
-    if (typeof r.quality === "number" && b.quality > r.quality) r.quality = b.quality;
-    if (typeof r.impact === "number" && b.impact > r.impact) r.impact = b.impact;
+    if (typeof r.quality === "number" && b.quality > r.quality)
+      r.quality = b.quality;
+    if (typeof r.impact === "number" && b.impact > r.impact)
+      r.impact = b.impact;
   }
 
   // Consistency correction: privateWorkLikely implies ≥ 55
@@ -794,15 +811,9 @@ export async function runAgent(login: string): Promise<RunResult> {
   // Depth horizontal-output correction (lowered thresholds)
   if (stats.multiRepoVolume >= 130 && rating.categoryScores.depth < 58) {
     rating.categoryScores.depth = 58;
-  } else if (
-    stats.multiRepoVolume >= 90 &&
-    rating.categoryScores.depth < 55
-  ) {
+  } else if (stats.multiRepoVolume >= 90 && rating.categoryScores.depth < 55) {
     rating.categoryScores.depth = 55;
-  } else if (
-    stats.multiRepoVolume >= 60 &&
-    rating.categoryScores.depth < 50
-  ) {
+  } else if (stats.multiRepoVolume >= 60 && rating.categoryScores.depth < 50) {
     rating.categoryScores.depth = 50;
   }
 
@@ -826,15 +837,9 @@ export async function runAgent(login: string): Promise<RunResult> {
   // Community follower-count floor — scaled to real follower tiers.
   if (user.followers >= 50_000 && rating.categoryScores.community < 90) {
     rating.categoryScores.community = 90;
-  } else if (
-    user.followers >= 5_000 &&
-    rating.categoryScores.community < 75
-  ) {
+  } else if (user.followers >= 5_000 && rating.categoryScores.community < 75) {
     rating.categoryScores.community = 75;
-  } else if (
-    user.followers >= 500 &&
-    rating.categoryScores.community < 55
-  ) {
+  } else if (user.followers >= 500 && rating.categoryScores.community < 55) {
     rating.categoryScores.community = 55;
   }
   // Active-shipping community floor — for builders with few followers but
@@ -862,7 +867,14 @@ export async function runAgent(login: string): Promise<RunResult> {
   }
 
   const adjustedCats = (
-    ["consistency", "impact", "quality", "depth", "breadth", "community"] as const
+    [
+      "consistency",
+      "impact",
+      "quality",
+      "depth",
+      "breadth",
+      "community",
+    ] as const
   ).filter((k) => before[k] !== rating.categoryScores[k]);
   if (adjustedCats.length > 0) {
     log(
@@ -933,15 +945,18 @@ export async function runAgent(login: string): Promise<RunResult> {
       score: mr?.score ?? Math.max(30, Math.round(rating.overallScore - 12)),
       summary:
         mr?.summary ??
-        (r.description?.trim() ||
-          `Last pushed ${lastCommit} · ${r.stargazers_count}★ · ${r.size} KB`).slice(0, 320),
+        (
+          r.description?.trim() ||
+          `Last pushed ${lastCommit} · ${r.stargazers_count}★ · ${r.size} KB`
+        ).slice(0, 320),
       flags: bundle?.flags,
     };
   });
   rating.repos.sort((a, b) => b.score - a.score);
 
   // Deterministic timeline: "Joined GitHub" + repo creations + most recent push.
-  const timelineEntries: Array<{ date: string; label: string; repo?: string }> = [];
+  const timelineEntries: Array<{ date: string; label: string; repo?: string }> =
+    [];
   timelineEntries.push({
     date: user.created_at.slice(0, 10),
     label: "Joined GitHub",
@@ -960,8 +975,7 @@ export async function runAgent(login: string): Promise<RunResult> {
     });
   }
   const mostRecent = [...topRepos].sort(
-    (a, b) =>
-      new Date(b.pushed_at).getTime() - new Date(a.pushed_at).getTime(),
+    (a, b) => new Date(b.pushed_at).getTime() - new Date(a.pushed_at).getTime(),
   )[0];
   if (mostRecent) {
     timelineEntries.push({
@@ -1059,7 +1073,9 @@ async function pass2Repo(
   }
   const raw = toolUse.input as Record<string, unknown>;
   const clamp = (v: unknown) =>
-    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(0, Math.min(100, v))
+      : 0;
   const clampEvidence = (v: unknown): string[] =>
     Array.isArray(v)
       ? v
@@ -1072,7 +1088,10 @@ async function pass2Repo(
     quality: clamp(raw.quality),
     depth: clamp(raw.depth),
     overallRepoScore: clamp(raw.overallRepoScore),
-    summary: (typeof raw.summary === "string" ? raw.summary : "No summary.").slice(0, 320),
+    summary: (typeof raw.summary === "string"
+      ? raw.summary
+      : "No summary."
+    ).slice(0, 320),
     impactEvidence: clampEvidence(raw.impactEvidence),
     qualityEvidence: clampEvidence(raw.qualityEvidence),
     depthEvidence: clampEvidence(raw.depthEvidence),
@@ -1142,21 +1161,33 @@ async function mapWithConcurrency<T, R>(
   const limit = Math.max(1, Math.min(items.length, Math.floor(requestedLimit)));
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let failure: unknown;
 
-  await Promise.all(
+  const workers = await Promise.allSettled(
     Array.from({ length: limit }, async () => {
       while (true) {
+        if (failure) return;
         const index = nextIndex++;
         if (index >= items.length) return;
-        results[index] = await fn(items[index], index);
+        try {
+          results[index] = await fn(items[index], index);
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
       }
     }),
   );
+  const rejected = workers.find((r) => r.status === "rejected");
+  if (rejected?.status === "rejected") throw rejected.reason;
   return results;
 }
 
 function safeExtractJson(text: string): Record<string, unknown> | null {
-  const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+  const cleaned = text
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```$/, "")
+    .trim();
   try {
     return JSON.parse(cleaned);
   } catch {}
@@ -1182,8 +1213,7 @@ function trimRepoFilesToBudget(
   readme: string,
   files: Array<{ path: string; content: string }>,
 ): Array<{ path: string; content: string }> {
-  const total =
-    readme.length + files.reduce((a, f) => a + f.content.length, 0);
+  const total = readme.length + files.reduce((a, f) => a + f.content.length, 0);
   if (total <= PER_REPO_TRIM_CHARS) return files;
   const scale = (PER_REPO_TRIM_CHARS / total) * 0.95;
   return files.map((f) => ({
@@ -1390,11 +1420,22 @@ function mockRating(login: string): RatingOutput {
       summary: `A mock ${shuffled[i % shuffled.length]} project. Set ANTHROPIC_API_KEY to run the real grader.`,
     })),
     roasts: [
-      { label: "Mock Mode", body: "Set ANTHROPIC_API_KEY to get real roasts.", flavor: "yellow" },
-      { label: "Dev Build", body: `Deterministic per login (${login}).`, flavor: "blue" },
+      {
+        label: "Mock Mode",
+        body: "Set ANTHROPIC_API_KEY to get real roasts.",
+        flavor: "yellow",
+      },
+      {
+        label: "Dev Build",
+        body: `Deterministic per login (${login}).`,
+        flavor: "blue",
+      },
     ],
     timeline: [
-      { date: new Date().toISOString().slice(0, 10), label: `Mock rating for ${login}` },
+      {
+        date: new Date().toISOString().slice(0, 10),
+        label: `Mock rating for ${login}`,
+      },
     ],
     totals: {
       repos: Math.floor(rand() * 60) + 5,

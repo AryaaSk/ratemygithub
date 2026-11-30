@@ -56,7 +56,7 @@ The scoring calibration was tuned so that:
      └─────────────────────────────────────────────────────┘
 ```
 
-Total wall-clock: ~90 s end-to-end. Everything runs inside a single Vercel function invocation — no queue, no worker, no cross-service handoff. The parallel Pass 2 calls are just `Promise.all` against the Anthropic API.
+Scoring typically takes ~90 seconds once a worker starts. New requests enter a durable PostgreSQL queue; Next.js `after()` wakes a worker immediately and an authenticated Vercel cron drains queued work every minute. The scoring passes and model settings are unchanged.
 
 ## Rubric
 
@@ -88,7 +88,7 @@ Each category has a concrete anchor scale defined in [`lib/agent/system-prompt.t
 | GitHub | REST + GraphQL, PAT auth | GraphQL for `contributionsCollection` + language bytes |
 | Deploy | Vercel (functions up to 60 s) | Matches the ~90-s-p95 wall clock with generous margin |
 
-No queue. No sandbox. No worker process. Everything lives in one `/api/rate` function.
+The queue, quota snapshots, and metadata cache live in PostgreSQL. Scoring workers run in Vercel functions; no separate queue service or sandbox is required.
 
 ## Project layout
 
@@ -255,7 +255,7 @@ running, `pnpm exec tsx scripts/smoke-community.ts`. The integration script uses
 only the isolated local database and removes its temporary test records.
 
 Before a production rollout, apply `drizzle/0002_community.sql` and
-`drizzle/0003_request_protection.sql` to the target database in a transaction.
+`drizzle/0003_request_protection.sql`, then `drizzle/0004_rating_queue.sql` to the target database in a transaction.
 
 
 ### Request protection
@@ -279,3 +279,44 @@ Additional local integration test (requires `pnpm dev:local`):
 `NODE_OPTIONS=--conditions=react-server pnpm exec tsx scripts/smoke-protection.ts`.
 It uses a pool of independent connections to test admission races, counter
 expiry, retries, IP caps, bounded JSON bodies, and HTTP 429 responses.
+
+
+### Cached ratings, GitHub efficiency, and the durable queue
+
+`POST /api/rate` returns an existing rating immediately by default, without any
+GitHub requests. `{refresh:true}` explicitly requests a new analysis after the
+24-hour cooldown. The profile page exposes an Update rating action.
+New clients send `x-rating-queue: 1`; new work returns HTTP 202 with a job ID,
+position, and reset time when quota is low. Poll `GET /api/rate/jobs/[id]` until
+`done` or `failed`. Older clients receive a refresh-page message rather than
+being redirected to a profile that does not exist yet.
+
+Profile/repository/contribution metadata comes from one GraphQL query and the
+per-repository commit samples from a second. REST is used for public events and
+one recursive tree per analysed repository: **N + 1 REST calls** for N repos,
+versus the previous **4 + 3N**, excluding cache hits. README/source files use the
+raw endpoint. Metadata is cached for five minutes; tree and commit data use
+commit identifiers in their cache keys. Prompts, model settings, repository
+selection, evidence limits, and scoring rules remain unchanged.
+
+GitHub's observed rate headers are stored centrally and merged conservatively.
+Workers reserve a conservative budget through a shared admission lock and run
+at most six ratings at once. Primary/secondary limits pause work until the
+reported reset or backoff; temporary upstream failures retry up to three times.
+Worker leases recover abandoned work. Requests expire after 24 hours; the queue
+holds up to 500 waiting profiles. Jobs and pending emails are protected by RLS.
+
+Production requires an encrypted `CRON_SECRET` and the minute schedule in
+`vercel.json`. The worker rejects unauthenticated calls. New requests also wake
+workers with `after()`; cron allows work to finish when the visitor closes the
+tab or quota resets without further traffic.
+
+Local queue tests:
+`DATABASE_URL=postgresql://$USER@127.0.0.1:55439/ratemygithub_preview AGENT_MODE=mock NODE_OPTIONS=--conditions=react-server pnpm exec tsx scripts/smoke-rating-queue.ts`
+
+Quality parity test: `scripts/check-rating-parity.ts` extracts the previous
+scorer from commit `5b0c36b`, records one real grading run, then replays its model
+outputs against the optimized data pipeline. It asserts byte-identical model
+inputs and an identical final rating. It uses a local DB and explicitly
+provided GitHub/OpenAI credentials, never writes ratings to production, and
+respects the existing $5 calibration-test budget. Results stay in `.vercel/quality/`.

@@ -1,28 +1,24 @@
 import "server-only";
-
-/**
- * Thin fetch wrapper around the GitHub REST API. Uses GITHUB_TOKEN when
- * present (5000/hr) — the two-pass scorer fires ~25 calls per profile so
- * a token is effectively required in production.
- */
+import {
+  cachedGithub,
+  githubHeaders,
+  throwForGithub,
+  GitHubWaitError,
+  GitHubTransientError,
+  pauseGithub,
+  countGithubCall,
+} from "./quota";
 const GH = "https://api.github.com";
-
-function headers() {
-  const h: Record<string, string> = {
-    "User-Agent": "ratemygithub",
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (process.env.GITHUB_TOKEN) h.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  return h;
-}
-
 async function gh<T>(path: string): Promise<T> {
-  const res = await fetch(`${GH}${path}`, { headers: headers(), cache: "no-store" });
-  if (!res.ok) throw new Error(`GitHub ${path} → ${res.status}`);
-  return res.json() as Promise<T>;
+  countGithubCall("rest");
+  const response = await fetch(`${GH}${path}`, {
+    headers: githubHeaders(),
+    cache: "no-store",
+    signal: AbortSignal.timeout(20000),
+  });
+  await throwForGithub(response);
+  return response.json() as Promise<T>;
 }
-
 export type GHUser = {
   login: string;
   avatar_url: string | null;
@@ -65,6 +61,8 @@ export type GHRepo = {
   watchers_count: number;
   language: string | null;
   default_branch: string;
+  head_sha?: string;
+  is_empty?: boolean;
   pushed_at: string;
   created_at: string;
   size: number;
@@ -85,161 +83,69 @@ export type GHEvent = {
 
 export type GHTreeItem = { path: string; type: "blob" | "tree"; size?: number };
 
-export async function fetchUser(login: string) {
-  return gh<GHUser>(`/users/${login}`);
-}
-
-export async function fetchRepos(login: string) {
-  // 100 per page, sorted by pushed so active stuff comes first.
-  return gh<GHRepo[]>(`/users/${login}/repos?per_page=100&sort=pushed&type=owner`);
-}
-
 export async function fetchEvents(login: string) {
-  return gh<GHEvent[]>(`/users/${login}/events/public?per_page=100`);
-}
-
-export async function fetchRepoTree(login: string, repo: string, branch: string) {
-  const data = await gh<{ tree: GHTreeItem[]; truncated?: boolean }>(
-    `/repos/${login}/${repo}/git/trees/${branch}?recursive=1`,
+  return cachedGithub(`events:v1:${login.toLowerCase()}`, 300, () =>
+    gh<GHEvent[]>(
+      `/users/${encodeURIComponent(login)}/events/public?per_page=100`,
+    ),
   );
-  return data.tree ?? [];
 }
-
-export async function fetchReadme(login: string, repo: string) {
-  try {
-    const res = await fetch(`${GH}/repos/${login}/${repo}/readme`, {
-      headers: headers(),
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { content?: string; encoding?: string };
-    if (body.encoding !== "base64" || !body.content) return null;
-    return Buffer.from(body.content, "base64").toString("utf8");
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchFile(login: string, repo: string, path: string, branch: string) {
-  // The contents API returns base64-encoded blobs up to 1MB — plenty for our needs.
-  // Using raw.githubusercontent.com is faster and doesn't consume rate limit.
-  try {
-    const res = await fetch(
-      `https://raw.githubusercontent.com/${login}/${repo}/${branch}/${path}`,
-      { cache: "no-store" },
+export async function fetchRepoTree(login: string, repo: string, ref: string) {
+  return cachedGithub(`tree:v1:${login}:${repo}:${ref}`, 3600, async () => {
+    const result = await gh<{ tree: GHTreeItem[]; truncated?: boolean }>(
+      `/repos/${encodeURIComponent(login)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
     );
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
-  }
+    return result.tree || [];
+  });
 }
-
-export async function fetchRepoCommits(login: string, repo: string) {
-  // Up to 30 most recent commits — for night-owl index and recency stats.
-  try {
-    return await gh<Array<{ commit: { author?: { date: string } } }>>(
-      `/repos/${login}/${repo}/commits?per_page=30`,
+export function readmePath(tree: GHTreeItem[]): string | null {
+  const readmes = tree.filter(
+    (f) =>
+      f.type === "blob" &&
+      /^(?:\.github\/|docs\/)?readme(?:\.(?:md|markdown|mdown|mkdn|rst|txt|textile|rdoc|org|creole|wiki|adoc|asciidoc|mediawiki|pod))?$/i.test(
+        f.path,
+      ),
+  );
+  const rank = (path: string) =>
+    path.toLowerCase().startsWith(".github/") ? 0 : path.includes("/") ? 2 : 1;
+  readmes.sort(
+    (a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path),
+  );
+  return readmes[0]?.path || null;
+}
+export async function fetchReadme(
+  login: string,
+  repo: string,
+  ref: string,
+  tree: GHTreeItem[],
+) {
+  const path = readmePath(tree);
+  return path ? fetchFile(login, repo, path, ref) : null;
+}
+export async function fetchFile(
+  login: string,
+  repo: string,
+  path: string,
+  ref: string,
+): Promise<string | null> {
+  countGithubCall("raw");
+  const url = `https://raw.githubusercontent.com/${encodeURIComponent(login)}/${encodeURIComponent(repo)}/${encodeURIComponent(ref)}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const response = await fetch(url, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (response.status === 429 || response.status === 403) {
+    const retry = new Date(
+      Date.now() +
+        Math.max(60, Number(response.headers.get("retry-after")) || 60) * 1000,
     );
-  } catch {
-    return [];
+    await pauseGithub("core", retry);
+    throw new GitHubWaitError(retry, "raw");
   }
-}
-
-/**
- * One GraphQL call that gives us:
- *   • the real 365-day contribution calendar (not 90 days of events)
- *   • real total commits / PRs / issues for the last year
- *   • language byte breakdowns across the user's top 30 owned non-fork repos
- *   • the actual GitHub join date
- *
- * Much richer than the REST endpoints we were cobbling together.
- */
-export async function fetchContributions(login: string): Promise<GHContributions | null> {
-  const query = `
-    query($login: String!) {
-      user(login: $login) {
-        createdAt
-        contributionsCollection {
-          contributionCalendar {
-            totalContributions
-            weeks {
-              contributionDays { date contributionCount }
-            }
-          }
-          totalCommitContributions
-          totalPullRequestContributions
-          totalIssueContributions
-        }
-        repositories(
-          first: 30
-          isFork: false
-          ownerAffiliations: [OWNER]
-          orderBy: { field: STARGAZERS, direction: DESC }
-        ) {
-          nodes {
-            name
-            languages(first: 10, orderBy: { field: SIZE, direction: DESC }) {
-              edges { size node { name } }
-            }
-          }
-        }
-      }
-    }
-  `;
-  try {
-    const res = await fetch("https://api.github.com/graphql", {
-      method: "POST",
-      headers: { ...headers(), "content-type": "application/json" },
-      body: JSON.stringify({ query, variables: { login } }),
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    type GqlShape = {
-      data?: {
-        user?: {
-          createdAt: string;
-          contributionsCollection: {
-            contributionCalendar: GHContributionCalendar;
-            totalCommitContributions: number;
-            totalPullRequestContributions: number;
-            totalIssueContributions: number;
-          };
-          repositories: {
-            nodes: Array<{
-              languages: {
-                edges: Array<{ size: number; node: { name: string } }>;
-              };
-            }>;
-          };
-        } | null;
-      };
-      errors?: Array<{ message: string }>;
-    };
-    const body = (await res.json()) as GqlShape;
-    if (!body.data?.user) return null;
-    const u = body.data.user;
-
-    // Sum language bytes across the top 30 repos.
-    const byLang = new Map<string, number>();
-    for (const r of u.repositories.nodes) {
-      for (const e of r.languages.edges) {
-        byLang.set(e.node.name, (byLang.get(e.node.name) ?? 0) + e.size);
-      }
-    }
-    const languageBytes = Array.from(byLang.entries())
-      .map(([language, bytes]) => ({ language, bytes }))
-      .sort((a, b) => b.bytes - a.bytes);
-
-    return {
-      calendar: u.contributionsCollection.contributionCalendar,
-      totalCommitContributions: u.contributionsCollection.totalCommitContributions,
-      totalPullRequestContributions: u.contributionsCollection.totalPullRequestContributions,
-      totalIssueContributions: u.contributionsCollection.totalIssueContributions,
-      languageBytes,
-      createdAt: u.createdAt,
-    };
-  } catch {
-    return null;
-  }
+  if (response.status >= 500)
+    throw new GitHubTransientError(
+      `GitHub raw files temporarily unavailable (${response.status}).`,
+    );
+  if (!response.ok) return null;
+  return response.text();
 }

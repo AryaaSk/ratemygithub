@@ -1,4 +1,6 @@
 "use client";
+import { requestRating, type WaitingRating } from "@/lib/rating/client";
+import { QueueNotice } from "@/components/forms/queue-notice";
 import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Copy, LoaderCircle } from "lucide-react";
@@ -81,6 +83,7 @@ export function EntryForm({
   const [description, setDescription] = useState("");
   const [phase, setPhase] = useState<"rating" | "saving" | null>(null);
   const [error, setError] = useState("");
+  const [queueStatus, setQueueStatus] = useState<WaitingRating | null>(null);
   const [needsRating, setNeedsRating] = useState(false);
   const busy = phase !== null;
   const activeLogin = compact && initialLogin ? initialLogin : login;
@@ -107,21 +110,8 @@ export function EntryForm({
     setError("");
     try {
       if (needsRating) {
-        const response = await fetch("/api/rate", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ login: parsed.data }),
-        });
-        const data = await response
-          .json()
-          .catch(() => ({
-            error:
-              "The server couldn’t complete this request. Please try again.",
-          }));
-        if (!response.ok && data.code !== "cooldown")
-          throw new Error(
-            data.error || "Couldn’t rate this profile. Try again.",
-          );
+        await requestRating({ login: parsed.data }, setQueueStatus);
+        setQueueStatus(null);
         setPhase("saving");
       }
       const response = await fetch(endpoint, {
@@ -129,11 +119,9 @@ export function EntryForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await response
-        .json()
-        .catch(() => ({
-          error: "The server couldn’t complete this request. Please try again.",
-        }));
+      const data = await response.json().catch(() => ({
+        error: "The server couldn’t complete this request. Please try again.",
+      }));
       if (!response.ok) {
         if (data.code === "not_rated") {
           setNeedsRating(true);
@@ -151,6 +139,7 @@ export function EntryForm({
           : "Couldn’t connect. Please try again.",
       );
     } finally {
+      setQueueStatus(null);
       pending.current = false;
       setPhase(null);
     }
@@ -248,15 +237,18 @@ export function EntryForm({
         disabled={busy || !activeLogin.trim()}
       >
         {busy && <LoaderCircle className="animate-spin" size={14} />}
-        {phase === "rating"
-          ? "Rating profile…"
-          : phase === "saving"
-            ? "Loading…"
-            : needsRating
-              ? "Rate profile & continue →"
-              : `${button} →`}
+        {queueStatus?.status === "queued"
+          ? "Queued…"
+          : phase === "rating"
+            ? "Rating profile…"
+            : phase === "saving"
+              ? "Loading…"
+              : needsRating
+                ? "Rate profile & continue →"
+                : `${button} →`}
       </PixelButton>
-      {phase === "rating" && (
+      {queueStatus && <QueueNotice state={queueStatus} />}
+      {phase === "rating" && !queueStatus && (
         <p className="arena-fine" role="status">
           This usually takes 1–2 minutes. Your result will open automatically.
         </p>
