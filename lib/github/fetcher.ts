@@ -8,8 +8,10 @@ import {
   pauseGithub,
   countGithubCall,
 } from "./quota";
+import { githubJson, githubRetry } from "./transport";
 const GH = "https://api.github.com";
 async function gh<T>(path: string): Promise<T> {
+  return githubRetry(async () => {
   countGithubCall("rest");
   const response = await fetch(`${GH}${path}`, {
     headers: githubHeaders(),
@@ -17,7 +19,8 @@ async function gh<T>(path: string): Promise<T> {
     signal: AbortSignal.timeout(20000),
   });
   await throwForGithub(response);
-  return response.json() as Promise<T>;
+  return githubJson<T>(response, "REST");
+  });
 }
 export type GHUser = {
   login: string;
@@ -95,7 +98,9 @@ export async function fetchRepoTree(login: string, repo: string, ref: string) {
     const result = await gh<{ tree: GHTreeItem[]; truncated?: boolean }>(
       `/repos/${encodeURIComponent(login)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
     );
-    return result.tree || [];
+    if (!Array.isArray(result.tree))
+      throw new GitHubTransientError("GitHub returned an incomplete repository tree.");
+    return result.tree;
   });
 }
 export function readmePath(tree: GHTreeItem[]): string | null {
@@ -128,6 +133,7 @@ export async function fetchFile(
   path: string,
   ref: string,
 ): Promise<string | null> {
+  return githubRetry(async () => {
   countGithubCall("raw");
   const url = `https://raw.githubusercontent.com/${encodeURIComponent(login)}/${encodeURIComponent(repo)}/${encodeURIComponent(ref)}/${path.split("/").map(encodeURIComponent).join("/")}`;
   const response = await fetch(url, {
@@ -148,4 +154,5 @@ export async function fetchFile(
     );
   if (!response.ok) return null;
   return response.text();
+  });
 }

@@ -14,9 +14,6 @@ export default async function Home() {
   return (
     <div className="flex-1 flex flex-col relative">
       <main className="flex-1 mx-auto w-full max-w-3xl lg:max-w-6xl xl:max-w-screen-2xl px-4 sm:px-8 pt-4 sm:pt-6 pb-16">
-        <div className="flex justify-end mb-6">
-          <CreditBlock />
-        </div>
         <div className="grid grid-cols-1 gap-6 sm:gap-8 lg:items-start lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
           <div className="min-w-0 lg:col-start-1 lg:row-start-1 xl:col-start-2">
             <HeroCard />
@@ -28,9 +25,10 @@ export default async function Home() {
             <>
               <div className="xl:hidden"><DailyVibesPanel data={vibes} /></div>
               <div className="hidden xl:block"><DailyVibesPanel data={vibes} sections={["roasts"]} compact /></div>
+              <div className="flex justify-end mt-6"><CreditBlock /></div>
             </>
           } />
-          <div className="lg:hidden"><DailyVibesPanel data={vibes} /></div>
+          <div className="lg:hidden"><DailyVibesPanel data={vibes} /><div className="flex justify-end mt-6"><CreditBlock /></div></div>
         </div>
       </main>
 

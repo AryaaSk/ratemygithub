@@ -2,6 +2,8 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { githubJson, githubRetry, GitHubTransientError } from "./transport";
+export { GitHubTransientError } from "./transport";
 
 export class GitHubWaitError extends Error {
   constructor(
@@ -14,7 +16,6 @@ export class GitHubWaitError extends Error {
   }
 }
 export class GitHubProfileError extends Error {}
-export class GitHubTransientError extends Error {}
 export function githubHeaders() {
   return {
     "User-Agent": "ratemygithub",
@@ -99,9 +100,7 @@ export async function refreshGithubQuota() {
     });
     if (!response.ok)
       throw new Error(`GitHub quota check failed (${response.status}).`);
-    const body = (await response.json()) as {
-      resources: Record<string, { remaining: number; reset: number }>;
-    };
+    const body = await githubJson<{ resources: Record<string, { remaining: number; reset: number }> }>(response, "quota check");
     for (const resource of ["core", "graphql"]) {
       const row = body.resources[resource];
       if (!row) throw new Error("GitHub quota response is incomplete.");
@@ -141,7 +140,9 @@ export async function cachedGithub<T>(
 export async function graphQuery<T>(
   query: string,
   variables: Record<string, unknown>,
+  attempts = 3,
 ): Promise<T> {
+  return githubRetry(async () => {
   countGithubCall("graphql");
   const response = await fetch("https://api.github.com/graphql", {
     method: "POST",
@@ -151,12 +152,12 @@ export async function graphQuery<T>(
     signal: AbortSignal.timeout(20000),
   });
   await throwForGithub(response, "graphql");
-  const body = (await response.json()) as {
+  const body = await githubJson<{
     data?: T & {
       rateLimit?: { remaining: number; resetAt: string; cost: number };
     };
     errors?: Array<{ type?: string; message: string }>;
-  };
+  }>(response, "GraphQL");
   if (body.data?.rateLimit)
     await observeQuota(
       "graphql",
@@ -172,13 +173,18 @@ export async function graphQuery<T>(
     await pauseGithub("graphql", retry);
     throw new GitHubWaitError(retry, "graphql");
   }
+  if (body.errors?.some((e) => /timeout|timed out|resource limit|something went wrong|temporar/i.test(e.message)))
+    throw new GitHubTransientError("GitHub GraphQL could not finish the query. Retrying a smaller request.");
   if (body.errors?.some((e) => e.type === "NOT_FOUND"))
     throw new GitHubProfileError("No such GitHub user or repository.");
+  if (!body.data && !body.errors?.length)
+    throw new GitHubTransientError("GitHub GraphQL returned no data.");
   if (body.errors?.length || !body.data)
     throw new Error(
       `GitHub GraphQL: ${body.errors?.map((e) => e.message).join("; ") || "empty response"}`,
     );
   return body.data;
+  }, attempts);
 }
 
 export type GithubUsage = {
