@@ -90,7 +90,6 @@ export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }
 
   return (
     <section ref={section} className="space-y-3 scroll-mt-6" aria-label="GitHub leaderboard">
-      <TabStrip value={kind} onChange={(next) => void load(next, next === kind ? page : 1)} />
       <form onSubmit={(event) => {
         event.preventDefault();
         const login = normalizeLeaderboardLogin(search);
@@ -110,6 +109,7 @@ export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }
         </div>
         <p id="leaderboard-search-hint" className="text-xs opacity-60">Jump to their rank and see who’s above and below.</p>
       </form>
+      <TabStrip value={kind} onChange={(next) => void load(next, next === kind ? page : 1)} />
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs opacity-70" aria-live="polite">
         <span>{loading ? "Loading scores…" : total === 0 ? "No rated profiles yet" : kind === "top" ? `Showing ${start + 1}–${start + rows.length} of ${total.toLocaleString()} profiles` : `Lowest ${rows.length} scores · ${total.toLocaleString()} profiles rated`}</span>
         {hasUpdates && !loading && (
