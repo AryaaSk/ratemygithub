@@ -1,118 +1,105 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TabStrip, type TabKey } from "@/components/leaderboard/tab-strip";
 import { LeaderboardRow } from "@/components/leaderboard/row";
-import type { LeaderboardRow as Row } from "@/lib/data";
+import type { LeaderboardPage } from "@/lib/leaderboard";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 
-type Props = {
-  initialTop: Row[];
-  initialShame: Row[];
-};
-
-// Mobile-only soft cap: the leaderboard easily runs to 800+ rows, and the
-// vibes panel sits below it on small viewports — so users would have to
-// scroll past every row to see it. On desktop the vibes panel lives in a
-// sticky sidebar, so the cap is lifted via responsive classes (rows beyond
-// the cap are `hidden lg:flex` until the user expands).
-const MOBILE_PAGE_SIZE = 100;
-
-export function LeaderboardPanel({ initialTop, initialShame }: Props) {
-  const [tab, setTab] = useState<TabKey>("top");
-  const [top, setTop] = useState(initialTop);
-  const [shame, setShame] = useState(initialShame);
-  const [mobileShowAll, setMobileShowAll] = useState(false);
-
-  const rowsForTab = useMemo(() => {
-    if (tab === "top") return top;
-    return shame.slice(0, 6);
-  }, [tab, top, shame]);
+export function LeaderboardPanel({ initialTop }: { initialTop: LeaderboardPage }) {
+  const [view, setView] = useState({ kind: "top" as TabKey, data: initialTop });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [hasUpdates, setHasUpdates] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const retry = useRef({ kind: "top" as TabKey, page: 1 });
+  const section = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const sb = supabaseBrowser();
-    if (!sb) return;
-    const channel = sb
-      .channel("ratings-feed")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "ratings" },
-        async () => {
-          const [t, s] = await Promise.all([
-            fetch("/api/leaderboard?kind=top").then((r) => r.json()),
-            fetch("/api/leaderboard?kind=shame").then((r) => r.json()),
-          ]);
-          if (Array.isArray(t.rows)) setTop(t.rows);
-          if (Array.isArray(s.rows)) setShame(s.rows);
-        },
-      )
-      .subscribe();
+    const channel = sb?.channel("ratings-feed").on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "ratings" },
+      // Keep the current page stable. A burst of ratings costs no list fetches.
+      () => setHasUpdates(true),
+    ).subscribe();
     return () => {
-      sb.removeChannel(channel);
+      request.current?.abort();
+      if (sb && channel) void sb.removeChannel(channel);
     };
   }, []);
 
-  const empty = rowsForTab.length === 0;
-  const overCap =
-    tab === "top" && !mobileShowAll && rowsForTab.length > MOBILE_PAGE_SIZE;
+  async function load(kind: TabKey, page: number, scroll = true) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    retry.current = { kind, page };
+    setLoading(true);
+    setError(false);
+    setHasUpdates(false);
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await fetch(`/api/leaderboard?kind=${kind}&page=${page}`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Leaderboard unavailable");
+      const data: LeaderboardPage = await response.json();
+      if (request.current !== controller) return;
+      setView({ kind, data });
+      if (scroll) section.current?.scrollIntoView({ block: "start" });
+    } catch {
+      if (request.current === controller) setError(true);
+    } finally {
+      clearTimeout(timeout);
+      if (request.current === controller) setLoading(false);
+    }
+  }
+
+  const { kind, data } = view;
+  const { rows, page, pageSize, total } = data;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const start = (page - 1) * pageSize;
+  const buttonClass = "px-3 py-3 font-pixel text-[9px] uppercase tracking-widest hover:text-arcade-red disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-arcade-blue";
+  const pagination = (
+    <nav aria-label="Leaderboard pages" className="flex items-center justify-between gap-2">
+      <button type="button" className={buttonClass} disabled={loading || page <= 1} onClick={() => void load(kind, page - 1)}>
+        ← Prev
+      </button>
+      <span className="font-pixel text-[9px] text-center opacity-60">Page {page} / {pages}</span>
+      <button type="button" className={buttonClass} disabled={loading || page >= pages} onClick={() => void load(kind, page + 1)}>
+        Next →
+      </button>
+    </nav>
+  );
 
   return (
-    <section className="space-y-3">
-      <TabStrip value={tab} onChange={setTab} />
-
-      <div className="pixel-border bg-arcade-cream dark:bg-arcade-dark-soft">
-        {empty ? (
-          <p className="p-6 text-center font-pixel text-[10px] uppercase tracking-widest opacity-50">
-            {tab === "shame" ? "No spectators yet." : "No ratings yet. Be first."}
-          </p>
-        ) : (
-          rowsForTab.map((row, i) => {
-            const beyondMobileCap =
-              tab === "top" &&
-              !mobileShowAll &&
-              i >= MOBILE_PAGE_SIZE;
-            return (
-              <div
-                key={`${tab}-${row.login}`}
-                className={beyondMobileCap ? "hidden lg:block" : ""}
-              >
-                <LeaderboardRow
-                  rank={tab === "shame" ? top.length - i : i + 1}
-                  login={row.login}
-                  avatar={
-                    row.avatarUrl ?? `https://github.com/${row.login}.png`
-                  }
-                  score={row.score}
-                  tier={row.tier}
-                />
-              </div>
-            );
-          })
-        )}
-        {overCap && (
-          <button
-            type="button"
-            onClick={() => setMobileShowAll(true)}
-            className="lg:hidden w-full px-4 py-3 font-pixel text-[10px] uppercase tracking-widest text-arcade-red hover:bg-arcade-cream-soft dark:hover:bg-arcade-dark transition-colors border-t-2 border-arcade-ink/15 dark:border-arcade-cream/15"
-          >
-            ▾ show all {rowsForTab.length}
-          </button>
+    <section ref={section} className="space-y-3 scroll-mt-6" aria-label="GitHub leaderboard">
+      <TabStrip value={kind} onChange={(next) => void load(next, next === kind ? page : 1)} />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs opacity-70" aria-live="polite">
+        <span>{loading ? "Loading scores…" : total === 0 ? "No rated profiles yet" : kind === "top" ? `Showing ${start + 1}–${start + rows.length} of ${total.toLocaleString()} profiles` : `Lowest ${rows.length} scores · ${total.toLocaleString()} profiles rated`}</span>
+        {hasUpdates && !loading && (
+          <button type="button" onClick={() => void load(kind, page, false)} className="text-arcade-blue underline underline-offset-4">New ratings · Refresh</button>
         )}
       </div>
-      {tab === "top" && top.length > 0 && (
-        <p className="font-pixel text-[9px] uppercase tracking-widest opacity-50 text-center">
-          {overCap ? (
-            <>
-              <span className="lg:hidden">
-                showing 1–{MOBILE_PAGE_SIZE} of {top.length}
-              </span>
-              <span className="hidden lg:inline">showing all {top.length}</span>
-            </>
-          ) : (
-            <>showing all {top.length}</>
-          )}
+      {error && (
+        <p role="alert" className="text-sm text-arcade-red">
+          Couldn’t load scores. Your current page is still here.{" "}
+          <button type="button" className="underline underline-offset-4" onClick={() => void load(retry.current.kind, retry.current.page)}>Try again</button>
         </p>
       )}
+      {kind === "top" && pages > 1 && pagination}
+      <div aria-busy={loading} className="pixel-border bg-arcade-cream dark:bg-arcade-dark-soft">
+        {rows.length === 0 ? (
+          <p className="p-6 text-center font-pixel text-[10px] uppercase tracking-widest opacity-50">
+            {kind === "shame" ? "No spectators yet." : "No ratings yet. Be first."}
+          </p>
+        ) : rows.map((row, i) => (
+          <LeaderboardRow key={`${kind}-${row.login}`} rank={kind === "shame" ? total - i : start + i + 1}
+            login={row.login} avatar={row.avatarUrl ?? `https://github.com/${row.login}.png`}
+            score={row.score} tier={row.tier} />
+        ))}
+      </div>
+      {kind === "top" && pages > 1 && pagination}
     </section>
   );
 }

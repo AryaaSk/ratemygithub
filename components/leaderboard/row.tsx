@@ -42,6 +42,7 @@ export function LeaderboardRow({
   return (
     <Link
       href={`/u/${login}`}
+      prefetch={false}
       className={cn(
         "group flex items-center gap-3 sm:gap-4 px-3 sm:px-4 py-3",
         "border-b border-arcade-ink/10 dark:border-arcade-cream/10 last:border-b-0",

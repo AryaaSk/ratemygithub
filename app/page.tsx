@@ -2,14 +2,13 @@ import { CommunityPromo } from "@/components/community/shell";
 import { HeroCard } from "@/components/landing/hero-card";
 import { LeaderboardPanel } from "@/components/landing/leaderboard-panel";
 import { DailyVibesPanel } from "@/components/landing/daily-vibes-panel";
-import { dailyVibesData, shameRowsData, topRows } from "@/lib/data";
+import { dailyVibesData, leaderboardPageData } from "@/lib/data";
 
 export const revalidate = 15;
 
 export default async function Home() {
-  const [top, shame, vibes] = await Promise.all([
-    topRows(),
-    shameRowsData(),
+  const [top, vibes] = await Promise.all([
+    leaderboardPageData("top"),
     dailyVibesData(),
   ]);
 
@@ -52,7 +51,7 @@ export default async function Home() {
           <div className="space-y-6 sm:space-y-8 lg:col-start-1 lg:row-span-2 xl:col-start-2">
             <HeroCard />
             <CommunityPromo />
-            <LeaderboardPanel initialTop={top} initialShame={shame} />
+            <LeaderboardPanel initialTop={top} />
             {/* Mobile: full vibes panel sits below the leaderboard */}
             <div className="lg:hidden">
               <DailyVibesPanel data={vibes} />

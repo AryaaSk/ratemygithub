@@ -1,6 +1,41 @@
 import "server-only";
 import { db, schema } from "./client";
 import { desc, eq, sql, and, gte } from "drizzle-orm";
+import { LEADERBOARD_PAGE_SIZE, SHAME_PAGE_SIZE, type LeaderboardKind, type LeaderboardPage } from "@/lib/leaderboard";
+
+/** Count and slice in one snapshot; only the requested rows leave Postgres. */
+export async function getLeaderboardPage(kind: LeaderboardKind, requestedPage = 1): Promise<LeaderboardPage> {
+  const pageSize = kind === "shame" ? SHAME_PAGE_SIZE : LEADERBOARD_PAGE_SIZE;
+  const order = kind === "shame"
+    ? sql`latest.score asc, latest.created_at asc, latest.login desc`
+    : sql`latest.score desc, latest.created_at desc, latest.login asc`;
+  const [result] = await db().execute<{
+    rows: LeaderboardPage["rows"];
+    total: number;
+    page: number;
+  }>(sql`
+    with latest as (
+      select distinct on (r.login) r.login, u.display_login, u.avatar_url,
+        r.score, r.tier, r.created_at
+      from ${schema.ratings} r
+      inner join ${schema.users} u on u.login = r.login
+      order by r.login, r.created_at desc
+    ), bounds as (
+      select count(*)::int as total,
+        least(${kind === "shame" ? 1 : requestedPage}, greatest(1, ceil(count(*)::numeric / ${pageSize})))::int as page
+      from latest
+    )
+    select total, page, coalesce((
+      select jsonb_agg(entry) from (
+        select display_login as login, avatar_url as "avatarUrl", score, tier,
+          created_at as "ratedAt"
+        from latest order by ${order}
+        limit ${pageSize} offset (select (page - 1) * ${pageSize} from bounds)
+      ) entry
+    ), '[]'::jsonb) as rows from bounds
+  `);
+  return { ...result, pageSize };
+}
 
 /**
  * Top N unique users by their latest rating score.

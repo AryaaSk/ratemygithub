@@ -1,6 +1,6 @@
 import "server-only";
 import {
-  getTopRatings,
+  getLeaderboardPage,
   getRecentRatings,
   getLatestRating,
   getRecentRoastSamples,
@@ -15,12 +15,12 @@ import { eq, sql } from "drizzle-orm";
 import {
   leaderboardRows as mockLeaderboardRows,
   recentRows as mockRecentRows,
-  shameRows as mockShameRows,
   MOCK_BY_LOGIN,
   type RatedUser,
 } from "@/lib/mock";
 import { tierForScore } from "@/lib/scoring/rubric";
 import type { Tier } from "@/lib/scoring/rubric";
+import { LEADERBOARD_PAGE_SIZE, SHAME_PAGE_SIZE, type LeaderboardKind, type LeaderboardPage } from "@/lib/leaderboard";
 
 /**
  * Data gateway. If DATABASE_URL is unset, every reader falls back to the
@@ -71,38 +71,19 @@ function dedupeByLogin<T extends { login: string }>(rows: T[]): T[] {
   return out;
 }
 
-export async function topRows(): Promise<LeaderboardRow[]> {
-  if (!HAS_DB) return dedupeByLogin(mockLeaderboardRows().map(mockToRow));
-  // Big limit because the leaderboard renders every rated user, and
-  // getTopRatings already collapses to one row per login at the SQL level.
-  const rows = await getTopRatings(10_000);
-  return rows.map((r) => ({
-    login: r.login,
-    avatarUrl: r.avatarUrl,
-    score: r.score,
-    tier: r.tier as Tier,
-    ratedAt: r.ratedAt.toISOString(),
-  }));
+export async function leaderboardPageData(kind: LeaderboardKind, requestedPage = 1): Promise<LeaderboardPage> {
+  if (HAS_DB) return getLeaderboardPage(kind, requestedPage);
+  const all = dedupeByLogin(mockLeaderboardRows().map(mockToRow));
+  const pageSize = kind === "shame" ? SHAME_PAGE_SIZE : LEADERBOARD_PAGE_SIZE;
+  const page = kind === "shame" ? 1 : Math.min(requestedPage, Math.max(1, Math.ceil(all.length / pageSize)));
+  const rows = kind === "shame" ? all.slice(-pageSize).reverse() : all.slice((page - 1) * pageSize, page * pageSize);
+  return { rows, total: all.length, page, pageSize };
 }
 
 export async function recentRowsData(): Promise<LeaderboardRow[]> {
   if (!HAS_DB) return mockRecentRows().map(mockToRow);
   const rows = await getRecentRatings(20);
   return rows.map((r) => ({
-    login: r.login,
-    avatarUrl: r.avatarUrl,
-    score: r.score,
-    tier: r.tier as Tier,
-    ratedAt: r.ratedAt.toISOString(),
-  }));
-}
-
-export async function shameRowsData(): Promise<LeaderboardRow[]> {
-  if (!HAS_DB) return dedupeByLogin(mockShameRows().map(mockToRow));
-  // Pull every unique user (capped huge), then take the 6 lowest by latest score.
-  const all = await getTopRatings(10_000);
-  const tail = all.slice(-6).reverse();
-  return tail.map((r) => ({
     login: r.login,
     avatarUrl: r.avatarUrl,
     score: r.score,

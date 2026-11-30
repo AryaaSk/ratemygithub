@@ -1,41 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getRecentRatings, getTopRatings } from "@/lib/db/queries";
+import { leaderboardPageData, recentRowsData } from "@/lib/data";
+import { parseLeaderboardPage } from "@/lib/leaderboard";
 
 export const runtime = "nodejs";
-export const revalidate = 30;
-
-type RowLike = { login: string };
-
-function dedupeByLogin<T extends RowLike>(rows: T[]): T[] {
-  const seen = new Set<string>();
-  const out: T[] = [];
-  for (const r of rows) {
-    const k = r.login.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(r);
-  }
-  return out;
-}
 
 export async function GET(req: NextRequest) {
-  const kind = new URL(req.url).searchParams.get("kind") ?? "top";
+  const params = req.nextUrl.searchParams;
+  const kind = params.get("kind") ?? "top";
+  const page = parseLeaderboardPage(params.get("page"));
+  if (!["top", "shame", "recent"].includes(kind) || page === null) {
+    return NextResponse.json({ error: "Invalid leaderboard page." }, { status: 400 });
+  }
   try {
-    if (kind === "recent") {
-      const rows = await getRecentRatings(20);
-      return NextResponse.json({ rows: dedupeByLogin(rows) });
-    }
-    if (kind === "shame") {
-      // Hall of shame = bottom 6 unique logins by latest score.
-      const all = await getTopRatings(10_000);
-      return NextResponse.json({ rows: all.slice(-6).reverse() });
-    }
-    const rows = await getTopRatings(10_000);
-    return NextResponse.json({ rows });
+    const result = kind === "recent"
+      ? { rows: (await recentRowsData()).filter((row, i, all) => all.findIndex((r) => r.login.toLowerCase() === row.login.toLowerCase()) === i) }
+      : await leaderboardPageData(kind as "top" | "shame", page);
+    return NextResponse.json(result, {
+      headers: { "Cache-Control": "public, max-age=0, s-maxage=15, stale-while-revalidate=30" },
+    });
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message, rows: [] },
-      { status: 500 },
-    );
+    console.error("Leaderboard fetch failed", err);
+    return NextResponse.json({ error: "Couldn’t load the leaderboard." }, { status: 500 });
   }
 }
