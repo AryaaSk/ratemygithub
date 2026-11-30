@@ -13,6 +13,7 @@ type Props = {
   avatar: string;
   score: number;
   tier: Tier;
+  highlighted?: boolean;
 };
 
 export function LeaderboardRow({
@@ -21,6 +22,7 @@ export function LeaderboardRow({
   avatar,
   score,
   tier,
+  highlighted = false,
 }: Props) {
   const tierName =
     TIERS.find((t) => t.tier === tier)?.name.toLowerCase() ?? "";
@@ -43,10 +45,13 @@ export function LeaderboardRow({
     <Link
       href={`/u/${login}`}
       prefetch={false}
+      data-leaderboard-match={highlighted ? "true" : undefined}
+      aria-label={highlighted ? `${login}, rank ${rank}, search result. View profile` : undefined}
       className={cn(
         "group flex items-center gap-3 sm:gap-4 px-3 sm:px-4 py-3",
         "border-b border-arcade-ink/10 dark:border-arcade-cream/10 last:border-b-0",
         "hover:bg-arcade-cream-soft dark:hover:bg-arcade-dark-soft transition-colors",
+        highlighted && "bg-arcade-blue/10 ring-2 ring-inset ring-arcade-blue focus:outline-none",
       )}
     >
       <span
@@ -63,6 +68,7 @@ export function LeaderboardRow({
         <div className="font-pixel text-[11px] sm:text-xs truncate">
           {login}
         </div>
+        {highlighted && <div className="font-pixel text-[8px] text-arcade-blue uppercase mt-1">Search result</div>}
         {tierName && (
           <div className="font-pixel text-[9px] sm:text-[10px] uppercase tracking-widest opacity-60 truncate">
             {tierName}

@@ -4,7 +4,7 @@ import { desc, eq, sql, and, gte } from "drizzle-orm";
 import { LEADERBOARD_PAGE_SIZE, SHAME_PAGE_SIZE, type LeaderboardKind, type LeaderboardPage } from "@/lib/leaderboard";
 
 /** Count and slice in one snapshot; only the requested rows leave Postgres. */
-export async function getLeaderboardPage(kind: LeaderboardKind, requestedPage = 1): Promise<LeaderboardPage> {
+export async function getLeaderboardPage(kind: LeaderboardKind, requestedPage = 1, searchLogin?: string): Promise<LeaderboardPage> {
   const pageSize = kind === "shame" ? SHAME_PAGE_SIZE : LEADERBOARD_PAGE_SIZE;
   const order = kind === "shame"
     ? sql`latest.score asc, latest.created_at asc, latest.login desc`
@@ -13,19 +13,27 @@ export async function getLeaderboardPage(kind: LeaderboardKind, requestedPage = 
     rows: LeaderboardPage["rows"];
     total: number;
     page: number;
+    match: LeaderboardPage["match"];
   }>(sql`
-    with latest as (
+    with profiles as (
       select distinct on (r.login) r.login, u.display_login, u.avatar_url,
         r.score, r.tier, r.created_at
       from ${schema.ratings} r
       inner join ${schema.users} u on u.login = r.login
       order by r.login, r.created_at desc
+    ), latest as (
+      select *, row_number() over (order by score desc, created_at desc, login asc)::int as rank
+      from profiles
+    ), target as (
+      select display_login, rank from latest where login = ${searchLogin?.toLowerCase() ?? null}
     ), bounds as (
       select count(*)::int as total,
-        least(${kind === "shame" ? 1 : requestedPage}, greatest(1, ceil(count(*)::numeric / ${pageSize})))::int as page
+        least(coalesce((select ceil(rank::numeric / ${pageSize}) from target), ${kind === "shame" ? 1 : requestedPage}), greatest(1, ceil(count(*)::numeric / ${pageSize})))::int as page
       from latest
     )
-    select total, page, coalesce((
+    select total, page,
+      (select jsonb_build_object('login', display_login, 'rank', rank) from target) as match,
+      coalesce((
       select jsonb_agg(entry) from (
         select display_login as login, avatar_url as "avatarUrl", score, tier,
           created_at as "ratedAt"

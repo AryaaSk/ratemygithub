@@ -45,6 +45,22 @@ async function main() {
     assert.equal(body.rows.length, LEADERBOARD_PAGE_SIZE);
     assert.equal(body.page, 2);
     assert.match(api.headers.get("cache-control")!, /s-maxage=15/);
+    for (const index of [0, LEADERBOARD_PAGE_SIZE - 1, LEADERBOARD_PAGE_SIZE, LEADERBOARD_PAGE_SIZE + 1, all.length - 1]) {
+      const expected = all[index];
+      const found = await getLeaderboardPage("top", 1, expected.login.toUpperCase());
+      assert.deepEqual(found.match, { login: expected.login, rank: index + 1 });
+      assert.equal(found.page, Math.floor(index / LEADERBOARD_PAGE_SIZE) + 1);
+      assert.equal(found.rows[index % LEADERBOARD_PAGE_SIZE].login, expected.login);
+      assert.deepEqual(found.rows.map(r => r.login), all.slice((found.page - 1) * LEADERBOARD_PAGE_SIZE, found.page * LEADERBOARD_PAGE_SIZE).map(r => r.login));
+    }
+    const query = encodeURIComponent("@" + all[LEADERBOARD_PAGE_SIZE].login.toUpperCase());
+    const search = await fetch(`http://localhost:3000/api/leaderboard?login=${query}`);
+    assert.equal(search.status, 200);
+    assert.equal((await search.json()).match.rank, LEADERBOARD_PAGE_SIZE + 1);
+    assert.equal((await fetch(`http://localhost:3000/api/leaderboard?login=${prefix}missing`)).status, 404);
+    assert.equal((await fetch("http://localhost:3000/api/leaderboard?login=not%2Fa%2Fusername")).status, 400);
+    assert.equal((await getLeaderboardPage("top", 1, prefix + "missing")).match, null);
+    console.log("PASS: search finds exact ranks across page boundaries, preserves neighboring rows, normalizes @handles and case, and handles missing/invalid users.");
     console.log(`PASS: ${all.length} profiles across ${pages} pages; identical order/scores, tied scores, latest-rating deduplication, final-page clamping, shame ranks, invalid input and bounded API response.`);
     if (process.env.KEEP_LEADERBOARD_FIXTURES === "1") {
       console.log("Keeping local fixtures for browser QA. Prefix:", prefix);

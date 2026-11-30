@@ -8,7 +8,13 @@ export type LeaderboardPage = {
   total: number;
   page: number;
   pageSize: number;
+  match?: { login: string; rank: number } | null;
 };
+
+export function normalizeLeaderboardLogin(value: string): string | null {
+  const login = value.trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/.test(login) ? login : null;
+}
 
 export function parseLeaderboardPage(value: string | null): number | null {
   if (value === null) return 1;

@@ -71,13 +71,16 @@ function dedupeByLogin<T extends { login: string }>(rows: T[]): T[] {
   return out;
 }
 
-export async function leaderboardPageData(kind: LeaderboardKind, requestedPage = 1): Promise<LeaderboardPage> {
-  if (HAS_DB) return getLeaderboardPage(kind, requestedPage);
+export async function leaderboardPageData(kind: LeaderboardKind, requestedPage = 1, searchLogin?: string): Promise<LeaderboardPage> {
+  if (HAS_DB) return getLeaderboardPage(kind, requestedPage, searchLogin);
   const all = dedupeByLogin(mockLeaderboardRows().map(mockToRow));
   const pageSize = kind === "shame" ? SHAME_PAGE_SIZE : LEADERBOARD_PAGE_SIZE;
+  const index = searchLogin ? all.findIndex((row) => row.login.toLowerCase() === searchLogin.toLowerCase()) : -1;
+  const match = index >= 0 ? { login: all[index].login, rank: index + 1 } : null;
+  if (match) requestedPage = Math.ceil(match.rank / pageSize);
   const page = kind === "shame" ? 1 : Math.min(requestedPage, Math.max(1, Math.ceil(all.length / pageSize)));
   const rows = kind === "shame" ? all.slice(-pageSize).reverse() : all.slice((page - 1) * pageSize, page * pageSize);
-  return { rows, total: all.length, page, pageSize };
+  return { rows, total: all.length, page, pageSize, match };
 }
 
 export async function recentRowsData(): Promise<LeaderboardRow[]> {
