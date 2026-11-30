@@ -91,7 +91,7 @@ export function LeaderboardPanel({ initialTop, sidebar }: { initialTop: Leaderbo
 
   return (
     <>
-    <aside aria-label="Community and profile search" className="min-w-0 space-y-6 lg:col-start-2 lg:row-start-2 xl:col-start-3">
+    <aside aria-label="Community and profile search" className="min-w-0 space-y-6 lg:col-start-2 lg:row-start-1 lg:row-span-2 xl:col-start-3">
       <CommunityPromo />
       <form onSubmit={(event) => {
         event.preventDefault();

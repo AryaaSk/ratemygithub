@@ -13,18 +13,15 @@ export default async function Home() {
 
   return (
     <div className="flex-1 flex flex-col relative">
-      <div className="hidden lg:block absolute top-3 right-4 z-10">
-        <CreditBlock />
-      </div>
       <main className="flex-1 mx-auto w-full max-w-3xl lg:max-w-6xl xl:max-w-screen-2xl px-4 sm:px-8 pt-4 sm:pt-6 pb-16">
-        <div className="flex justify-end lg:hidden mb-6">
+        <div className="flex justify-end mb-6">
           <CreditBlock />
         </div>
-        <div className="grid grid-cols-1 gap-6 sm:gap-8 lg:items-start lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
+        <div className="grid grid-cols-1 gap-6 sm:gap-8 lg:items-start lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
           <div className="min-w-0 lg:col-start-1 lg:row-start-1 xl:col-start-2">
             <HeroCard />
           </div>
-          <aside className="hidden xl:block xl:col-start-1 xl:row-start-2 xl:sticky xl:top-20 xl:self-start">
+          <aside aria-label="Rating statistics" className="hidden xl:block xl:col-start-1 xl:row-start-1 xl:row-span-2 xl:sticky xl:top-20 xl:self-start">
             <DailyVibesPanel data={vibes} sections={["stats", "climbers"]} compact />
           </aside>
           <LeaderboardPanel initialTop={top} sidebar={
