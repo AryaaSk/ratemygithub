@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import postgres from "postgres";
+import { LEADERBOARD_PAGE_SIZE } from "../lib/leaderboard";
 import { getLeaderboardPage, getTopRatings } from "../lib/db/queries";
 
 // Fixtures belong only in the isolated local preview database.
@@ -8,8 +9,8 @@ const pool = postgres(process.env.DATABASE_URL!, { max: 1 });
 const prefix = `qapages-${Date.now().toString(36)}-`;
 async function main() {
   try {
-    for (let i = 0; i < 55; i++) {
-      const login = prefix + String(i).padStart(2, "0");
+    for (let i = 0; i < LEADERBOARD_PAGE_SIZE * 2 + 5; i++) {
+      const login = prefix + String(i).padStart(3, "0");
       await pool`insert into users (login, display_login) values (${login}, ${i % 2 ? login.toUpperCase() : login})`;
       // Tied latest scores test ordering across page boundaries. The older,
       // higher rating must neither win nor add another leaderboard entry.
@@ -20,13 +21,13 @@ async function main() {
     const all = await getTopRatings(10_000);
     const first = await getLeaderboardPage("top");
     assert.equal(first.total, all.length);
-    assert.equal(first.rows.length, 25);
+    assert.equal(first.rows.length, LEADERBOARD_PAGE_SIZE);
     const combined: string[] = [];
-    const pages = Math.ceil(all.length / 25);
+    const pages = Math.ceil(all.length / LEADERBOARD_PAGE_SIZE);
     for (let page = 1; page <= pages; page++) {
       const result = await getLeaderboardPage("top", page);
       assert.equal(result.page, page);
-      assert.deepEqual(result.rows.map(r => [r.login, r.score, r.tier]), all.slice((page - 1) * 25, page * 25).map(r => [r.login, r.score, r.tier]));
+      assert.deepEqual(result.rows.map(r => [r.login, r.score, r.tier]), all.slice((page - 1) * LEADERBOARD_PAGE_SIZE, page * LEADERBOARD_PAGE_SIZE).map(r => [r.login, r.score, r.tier]));
       combined.push(...result.rows.map(r => r.login));
     }
     assert.equal(new Set(combined).size, all.length);
@@ -41,7 +42,7 @@ async function main() {
     const api = await fetch("http://localhost:3000/api/leaderboard?page=2&limit=10000");
     const body = await api.json();
     assert.equal(api.status, 200);
-    assert.equal(body.rows.length, 25);
+    assert.equal(body.rows.length, LEADERBOARD_PAGE_SIZE);
     assert.equal(body.page, 2);
     assert.match(api.headers.get("cache-control")!, /s-maxage=15/);
     console.log(`PASS: ${all.length} profiles across ${pages} pages; identical order/scores, tied scores, latest-rating deduplication, final-page clamping, shame ranks, invalid input and bounded API response.`);
