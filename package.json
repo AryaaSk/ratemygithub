@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "NODE_OPTIONS=--conditions=react-server tsx --test tests/**/*.test.ts",
-    "smoke:openai": "NODE_OPTIONS=--conditions=react-server tsx scripts/smoke-openai.ts"
+    "smoke:openai": "NODE_OPTIONS=--conditions=react-server tsx scripts/smoke-openai.ts",
+    "dev:local": "tsx scripts/dev-local.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.2.113",

@@ -220,3 +220,62 @@ The curve applied to the final overall score (gentle upward nudge centered at 70
 ## License
 
 MIT. Do whatever.
+
+
+## Multiplayer: challenges and leagues
+
+`/play` creates challenge links from an existing rating. `/challenges/[id]`
+shows invitations, category comparisons, and shareable results. Challenge
+entries retain their original rating IDs, including on repeat submission.
+`/leagues` lists open community leagues; `/leagues/new` creates one. League
+standings use each profile's latest rating and share rank positions on ties.
+Anyone with a league link can add a public profile; membership is not identity
+verified. Duplicate joins are idempotent and each league holds 100 profiles.
+
+### Isolated local preview
+
+Run `pnpm dev:local`, then open http://localhost:3000/play.
+The launcher creates a separate PostgreSQL database on loopback port 55439,
+seeds sample profiles and leagues, and starts Next.js on port 3000. New ratings
+use the deterministic mock grader; GitHub existence checks still use its public
+API. Production credentials are overridden for this process. Data persists in
+the gitignored `.local-preview/` directory across restarts.
+
+Requires PostgreSQL binaries at `/opt/homebrew/opt/postgresql@15/bin` (override
+with `RMG_PG_BIN`). Ctrl+C stops the web server. To stop the local database:
+`/opt/homebrew/opt/postgresql@15/bin/pg_ctl -D .local-preview/postgres stop`.
+
+Preview links:
+- http://localhost:3000/challenges/demo-rivalry
+- http://localhost:3000/challenges/demo-rivalry?opponent=tpope
+- http://localhost:3000/leagues/weekend-shippers
+
+Validation: `pnpm test`, `pnpm exec tsc --noEmit`, and, with the local preview
+running, `pnpm exec tsx scripts/smoke-community.ts`. The integration script uses
+only the isolated local database and removes its temporary test records.
+
+Before a production rollout, apply `drizzle/0002_community.sql` and
+`drizzle/0003_request_protection.sql` to the target database in a transaction.
+
+
+### Request protection
+
+PostgreSQL enforces per-IP budgets across server instances: 60 community writes
+per hour, with a separate limit of 5 league creations per hour. Rating attempts
+are capped at 30 per hour; admitted scoring jobs are capped at 12 per rolling
+hour per IP. Missing client addresses share a conservative fallback bucket.
+Budget storage is private under RLS; expired buckets are periodically pruned.
+
+Rating admission checks the 24-hour completed-score cooldown and active jobs,
+then creates the running job in one transaction protected by advisory locks.
+Concurrent requests for one profile cannot start duplicate scoring runs. Failed
+jobs can retry; abandoned running jobs expire after 10 minutes, longer than the
+5-minute scoring function ceiling. Database admission failures return 503 and
+never proceed to paid scoring. No Redis configuration is required for these
+limits. Vercel supplies the trusted client-IP header used for the budgets:
+https://vercel.com/docs/headers/request-headers
+
+Additional local integration test (requires `pnpm dev:local`):
+`NODE_OPTIONS=--conditions=react-server pnpm exec tsx scripts/smoke-protection.ts`.
+It uses a pool of independent connections to test admission races, counter
+expiry, retries, IP caps, bounded JSON bodies, and HTTP 429 responses.

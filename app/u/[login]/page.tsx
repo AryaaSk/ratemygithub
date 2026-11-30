@@ -1,3 +1,4 @@
+import { EntryForm } from "@/components/community/forms";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { profileData } from "@/lib/data";
@@ -142,6 +143,7 @@ export default async function ProfilePage({
       </section>
 
       <main className="mx-auto max-w-5xl px-4 sm:px-8 py-8 sm:py-12 space-y-10 sm:space-y-14">
+        <section className="arena-panel arena-rematch"><div><span className="arena-tag">GOT A SCORE. GOT A RIVAL?</span><h2>Give your friends something to beat.</h2></div><EntryForm endpoint="/api/challenges" initialLogin={u.login} button="Challenge a friend" compact /></section>
         <Block title="01 · Roasts">
           <RoastTags roasts={u.roasts} />
         </Block>

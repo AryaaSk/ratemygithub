@@ -58,7 +58,7 @@ export function DailyVibesPanel({
         >
           <StatTile
             label="rated"
-            value={stats.nUsers.toLocaleString()}
+            value={stats.nRatings.toLocaleString()}
             accent="text-arcade-ink dark:text-arcade-cream"
             compact={compact}
           />

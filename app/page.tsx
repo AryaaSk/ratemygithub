@@ -1,3 +1,4 @@
+import { CommunityPromo } from "@/components/community/shell";
 import { HeroCard } from "@/components/landing/hero-card";
 import { LeaderboardPanel } from "@/components/landing/leaderboard-panel";
 import { DailyVibesPanel } from "@/components/landing/daily-vibes-panel";
@@ -50,6 +51,7 @@ export default async function Home() {
               Leaderboard stack normally inside it. */}
           <div className="space-y-6 sm:space-y-8 lg:col-start-1 lg:row-span-2 xl:col-start-2">
             <HeroCard />
+            <CommunityPromo />
             <LeaderboardPanel initialTop={top} initialShame={shame} />
             {/* Mobile: full vibes panel sits below the leaderboard */}
             <div className="lg:hidden">

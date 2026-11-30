@@ -9,6 +9,7 @@ import {
   pgEnum,
   uniqueIndex,
   index,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 
 export const jobStatusEnum = pgEnum("job_status", [
@@ -68,10 +69,7 @@ export const referralVisits = pgTable(
       .defaultNow(),
   },
   (t) => [
-    index("referral_visits_referral_created_idx").on(
-      t.referralId,
-      t.createdAt,
-    ),
+    index("referral_visits_referral_created_idx").on(t.referralId, t.createdAt),
   ],
 );
 
@@ -84,20 +82,34 @@ export const ratings = pgTable(
       .references(() => users.login, { onDelete: "cascade" }),
     score: doublePrecision("score").notNull(),
     tier: text("tier").notNull(),
-    categoryScores: jsonb("category_scores").$type<Record<string, number>>().notNull(),
-    languages: jsonb("languages").$type<Array<{ language: string; pct: number }>>().notNull(),
+    categoryScores: jsonb("category_scores")
+      .$type<Record<string, number>>()
+      .notNull(),
+    languages: jsonb("languages")
+      .$type<Array<{ language: string; pct: number }>>()
+      .notNull(),
     heatmap: jsonb("heatmap").$type<number[][]>().notNull(),
-    repos: jsonb("repos").$type<Array<{
-      name: string;
-      language: string;
-      stars: number;
-      lastCommit: string;
-      score: number;
-      summary: string;
-    }>>().notNull(),
-    roasts: jsonb("roasts").$type<Array<{ label: string; body: string; flavor: string }>>().notNull(),
-    timeline: jsonb("timeline").$type<Array<{ date: string; label: string; repo?: string }>>().notNull(),
-    totals: jsonb("totals").$type<{ repos: number; commits: number; followers: number }>().notNull(),
+    repos: jsonb("repos")
+      .$type<
+        Array<{
+          name: string;
+          language: string;
+          stars: number;
+          lastCommit: string;
+          score: number;
+          summary: string;
+        }>
+      >()
+      .notNull(),
+    roasts: jsonb("roasts")
+      .$type<Array<{ label: string; body: string; flavor: string }>>()
+      .notNull(),
+    timeline: jsonb("timeline")
+      .$type<Array<{ date: string; label: string; repo?: string }>>()
+      .notNull(),
+    totals: jsonb("totals")
+      .$type<{ repos: number; commits: number; followers: number }>()
+      .notNull(),
     /** Per-category evidence bullets — populated by Pass 2 of the scorer. */
     categoryReasoning: jsonb("category_reasoning")
       .$type<Record<string, string[]>>()
@@ -148,3 +160,77 @@ export type ReferralRow = typeof referrals.$inferSelect;
 export type ReferralVisitRow = typeof referralVisits.$inferSelect;
 export type RatingRow = typeof ratings.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;
+
+export const challenges = pgTable(
+  "challenges",
+  {
+    id: text("id").primaryKey(),
+    ratingId: uuid("rating_id")
+      .notNull()
+      .references(() => ratings.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [uniqueIndex("challenges_rating_idx").on(t.ratingId)],
+);
+
+export const challengeEntries = pgTable(
+  "challenge_entries",
+  {
+    challengeId: text("challenge_id")
+      .notNull()
+      .references(() => challenges.id, { onDelete: "cascade" }),
+    login: text("login")
+      .notNull()
+      .references(() => users.login, { onDelete: "cascade" }),
+    ratingId: uuid("rating_id")
+      .notNull()
+      .references(() => ratings.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.challengeId, t.login] })],
+);
+
+export const leagues = pgTable("leagues", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  kind: text("kind")
+    .notNull()
+    .$type<"friends" | "college" | "community" | "team">(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const leagueMembers = pgTable(
+  "league_members",
+  {
+    leagueId: text("league_id")
+      .notNull()
+      .references(() => leagues.id, { onDelete: "cascade" }),
+    login: text("login")
+      .notNull()
+      .references(() => users.login, { onDelete: "cascade" }),
+    joinedAt: timestamp("joined_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.leagueId, t.login] }),
+    index("league_members_login_idx").on(t.login),
+  ],
+);
+
+export const requestBuckets = pgTable(
+  "request_buckets",
+  {
+    key: text("key").primaryKey(),
+    used: integer("used").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("request_buckets_expiry_idx").on(t.expiresAt)],
+);

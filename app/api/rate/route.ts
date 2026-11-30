@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { validateGithubLogin } from "@/lib/github/validate";
+import { upsertUser, markJobDone, markJobFailed } from "@/lib/db/queries";
+import { claimRatingJob, consumeBudget } from "@/lib/protection/server";
 import {
-  hasRecentRating,
-  getRecentJobCountByIp,
-  upsertUser,
-  createJob,
-  markJobDone,
-  markJobFailed,
-  markJobRunning,
-} from "@/lib/db/queries";
-import { checkIpLimit, checkLoginLimit } from "@/lib/ratelimit";
+  readLimitedJson,
+  requestIp,
+  RequestError,
+} from "@/lib/protection/http";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { runAgent } from "@/lib/agent/run";
 import { db, schema } from "@/lib/db/client";
@@ -31,14 +28,6 @@ const BodySchema = z.object({
     .or(z.literal("").transform(() => undefined)),
   turnstileToken: z.string().optional(),
 });
-
-function clientIp(req: NextRequest) {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "unknown"
-  );
-}
 
 /**
  * Friendly user-facing error. The raw server message stays in the logs.
@@ -87,15 +76,13 @@ function friendlyError(raw: string): { code: string; userMessage: string } {
   if (m.includes("anthropic") || m.includes("overloaded")) {
     return {
       code: "anthropic_transient",
-      userMessage:
-        "Anthropic's API was busy. Retry in a few seconds.",
+      userMessage: "Anthropic's API was busy. Retry in a few seconds.",
     };
   }
   if (m.includes("no non-fork repos")) {
     return {
       code: "empty_profile",
-      userMessage:
-        "This user has no original public repos to score.",
+      userMessage: "This user has no original public repos to score.",
     };
   }
   return {
@@ -108,14 +95,31 @@ function friendlyError(raw: string): { code: string; userMessage: string } {
 export async function POST(req: NextRequest) {
   const reqStart = Date.now();
   let json: unknown;
+  const ip = requestIp(req);
   try {
-    json = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON." }, { status: 400 });
+    json = await readLimitedJson(req);
+    await consumeBudget("rating:attempts", ip, 30, 3600);
+  } catch (error) {
+    if (error instanceof RequestError)
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        {
+          status: error.status,
+          headers: error.retryAfter
+            ? { "Retry-After": String(error.retryAfter) }
+            : {},
+        },
+      );
+    console.error("[rmg] rating admission unavailable", error);
+    return NextResponse.json(
+      {
+        error:
+          "Rating service temporarily unavailable. Please try again shortly.",
+        code: "db_unavailable",
+      },
+      { status: 503 },
+    );
   }
-  console.log(
-    `[rmg] POST /api/rate body=${JSON.stringify(json).slice(0, 120)}`,
-  );
 
   const parsed = BodySchema.safeParse(json);
   if (!parsed.success) {
@@ -125,61 +129,26 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const ip = clientIp(req);
-
   // Bot check (soft-disabled without Turnstile env).
   try {
-    const turnstile = await verifyTurnstile(parsed.data.turnstileToken ?? null, ip);
+    const turnstile = await verifyTurnstile(
+      parsed.data.turnstileToken ?? null,
+      ip,
+    );
     if (!turnstile.ok) {
       return NextResponse.json(
-        { error: "Bot check failed. Refresh and try again.", code: "turnstile" },
+        {
+          error: "Bot check failed. Refresh and try again.",
+          code: "turnstile",
+        },
         { status: 400 },
       );
     }
   } catch (e) {
     // Never let Turnstile infra problems block a rating.
-    console.warn(`[rmg] turnstile check errored; allowing through: ${(e as Error).message}`);
-  }
-
-  // Per-IP limit — stop scripted flooding before we spend a GitHub call.
-  try {
-    const ipLimit = await checkIpLimit(ip);
-    if (!ipLimit.ok) {
-      return NextResponse.json(
-        { error: "Too many submissions from this IP. Try again in an hour." },
-        { status: 429 },
-      );
-    }
-  } catch (e) {
-    console.warn(`[rmg] ratelimit errored; allowing through: ${(e as Error).message}`);
-  }
-
-  // DB-backed backstop. Upstash is the primary limiter, but it's optional
-  // (env-gated) and on 2026-04-27 a single GCP IP scripted 158 ratings
-  // through because Upstash wasn't configured. This guarantees a hard cap
-  // regardless of redis state.
-  const IP_HOURLY_HARD_CAP = 12;
-  if (ip !== "unknown") {
-    try {
-      const recentCount = await getRecentJobCountByIp(ip, 1);
-      if (recentCount >= IP_HOURLY_HARD_CAP) {
-        console.warn(
-          `[rmg] db-backstop blocked ip=${ip} recent=${recentCount}`,
-        );
-        return NextResponse.json(
-          {
-            error:
-              "Too many submissions from this IP. Try again in an hour.",
-            code: "ip_rate_limited",
-          },
-          { status: 429 },
-        );
-      }
-    } catch (e) {
-      console.warn(
-        `[rmg] db backstop errored; allowing through: ${(e as Error).message}`,
-      );
-    }
+    console.warn(
+      `[rmg] turnstile check errored; allowing through: ${(e as Error).message}`,
+    );
   }
 
   // Validate username (regex + live GitHub check + must be a real user).
@@ -204,7 +173,9 @@ export async function POST(req: NextRequest) {
           ? 400
           : validated.code === "rate_limited"
             ? 429
-            : 502;
+            : validated.code === "auth"
+              ? 503
+              : 502;
     return NextResponse.json(
       { error: validated.message, code: validated.code },
       { status },
@@ -212,35 +183,6 @@ export async function POST(req: NextRequest) {
   }
 
   const { login, loginKey, avatarUrl, name, bio, createdAt } = validated.user;
-
-  // Per-login 24h daily lock (cost-control).
-  try {
-    const loginLimit = await checkLoginLimit(loginKey);
-    if (!loginLimit.ok) {
-      return NextResponse.json(
-        { error: `${login} was already rated in the last 24h.`, code: "cooldown" },
-        { status: 429 },
-      );
-    }
-  } catch (e) {
-    console.warn(`[rmg] login-ratelimit errored; falling back to DB check: ${(e as Error).message}`);
-  }
-
-  try {
-    if (await hasRecentRating(loginKey)) {
-      return NextResponse.json(
-        { error: `${login} already has a rating in the last 24h.`, code: "cooldown" },
-        { status: 429 },
-      );
-    }
-  } catch (e) {
-    // A DB error here is really bad — abort rather than proceed blindly.
-    console.error(`[rmg] hasRecentRating threw: ${(e as Error).message}`);
-    return NextResponse.json(
-      { error: "Database unavailable. Try again in a minute.", code: "db_unavailable" },
-      { status: 503 },
-    );
-  }
 
   // Upsert user so the avatar renders while scoring runs.
   try {
@@ -256,20 +198,51 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     console.error(`[rmg] upsertUser failed: ${(e as Error).message}`);
     return NextResponse.json(
-      { error: "Database unavailable. Try again in a minute.", code: "db_unavailable" },
+      {
+        error: "Database unavailable. Try again in a minute.",
+        code: "db_unavailable",
+      },
       { status: 503 },
     );
   }
 
-  // Create a job row purely for observability / job-history.
+  // Atomically reserve this profile and an IP slot before any paid scoring.
   let jobId: string;
   try {
-    jobId = await createJob(loginKey, ip);
-    await markJobRunning(jobId);
-  } catch (e) {
-    console.error(`[rmg] createJob failed: ${(e as Error).message}`);
+    const claim = await claimRatingJob(loginKey, ip);
+    if (claim.status === "cooldown")
+      return NextResponse.json(
+        {
+          error: `${login} already has a rating in the last 24h.`,
+          code: "cooldown",
+        },
+        { status: 429 },
+      );
+    if (claim.status === "in_progress")
+      return NextResponse.json(
+        {
+          error: `${login} is already being rated. Please try again in a minute.`,
+          code: "in_progress",
+        },
+        { status: 409, headers: { "Retry-After": "30" } },
+      );
+    if (claim.status === "ip_limit")
+      return NextResponse.json(
+        {
+          error: "Too many submissions from this IP. Try again in an hour.",
+          code: "ip_rate_limited",
+        },
+        { status: 429, headers: { "Retry-After": "3600" } },
+      );
+    jobId = claim.jobId;
+  } catch (error) {
+    console.error("[rmg] atomic rating admission failed", error);
     return NextResponse.json(
-      { error: "Database unavailable. Try again in a minute.", code: "db_unavailable" },
+      {
+        error:
+          "Rating service temporarily unavailable. Please try again shortly.",
+        code: "db_unavailable",
+      },
       { status: 503 },
     );
   }

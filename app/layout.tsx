@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Geist, Geist_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
+import "@/components/community/community.css";
 import { Scanlines } from "@/components/arcade/scanlines";
 import { ZoralBanner } from "@/components/zoral/banner";
 import { ReferralTracker } from "@/components/referrals/referral-tracker";
@@ -30,6 +31,7 @@ const vt323 = VT323({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.RMG_LOCAL_PREVIEW === "1" ? "http://localhost:3000" : "https://www.ratemygithub.com"),
   title: "RATE MY GITHUB — arcade-grade developer scoring",
   description:
     "Enter a GitHub username. A three-pass AI pipeline reads your actual code, scores you across 6 rubric dimensions, and drops you on the permanent arcade leaderboard.",
@@ -48,6 +50,7 @@ export default function RootLayout({
       <body className="relative min-h-full flex flex-col overflow-x-hidden bg-arcade-cream text-arcade-ink dark:bg-arcade-dark dark:text-arcade-cream">
         <Scanlines />
         <ZoralBanner />
+        {process.env.RMG_LOCAL_PREVIEW === "1" && <div className="border-b border-arcade-ink/20 bg-arcade-yellow/30 px-4 py-2 text-center text-xs">Local preview · Sample scores · Changes stay on this Mac</div>}
         <Suspense fallback={null}>
           <ReferralTracker />
         </Suspense>

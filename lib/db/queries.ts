@@ -263,7 +263,7 @@ export async function getRecentJobCountByIp(ip: string, hours = 1) {
   return rows[0]?.n ?? 0;
 }
 
-/** Whether a login has an in-flight or completed rating in the last 24h. */
+/** Whether a login has a completed rating in the last 24h. Admission uses claimRatingJob. */
 export async function hasRecentRating(login: string, hours = 24) {
   const since = new Date(Date.now() - hours * 60 * 60 * 1000);
   const rows = await db()

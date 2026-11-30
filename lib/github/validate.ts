@@ -17,7 +17,7 @@ export type ValidateResult =
     }
   | {
       ok: false;
-      code: "malformed" | "not_found" | "not_a_user" | "rate_limited" | "network";
+      code: "malformed" | "not_found" | "not_a_user" | "rate_limited" | "auth" | "network";
       message: string;
     };
 
@@ -63,6 +63,20 @@ export async function validateGithubLogin(input: string): Promise<ValidateResult
 
   if (res.status === 404) {
     return { ok: false, code: "not_found", message: "No such GitHub user." };
+  }
+  // 401 = our GITHUB_TOKEN is missing/expired/revoked. This is a server
+  // misconfiguration, not a user error or transient blip — flag it loudly so
+  // it isn't mistaken for a GitHub rate limit or a bad username.
+  if (res.status === 401) {
+    console.error(
+      "[rmg] GitHub returned 401 (Bad credentials) — GITHUB_TOKEN is expired/revoked or unset.",
+    );
+    return {
+      ok: false,
+      code: "auth",
+      message:
+        "GitHub authentication failed on the server (expired token). This is our fault, not yours — try again shortly.",
+    };
   }
   if (res.status === 403 || res.status === 429) {
     return {
