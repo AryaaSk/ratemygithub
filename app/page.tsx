@@ -20,7 +20,7 @@ export default async function Home() {
         <div className="flex justify-end lg:hidden mb-6">
           <CreditBlock />
         </div>
-        <div className="grid gap-6 sm:gap-8 lg:items-start lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
+        <div className="grid grid-cols-1 gap-6 sm:gap-8 lg:items-start lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[280px_minmax(0,1fr)_320px] xl:gap-6">
           <div className="min-w-0 lg:col-start-1 lg:row-start-1 xl:col-start-2">
             <HeroCard />
           </div>
